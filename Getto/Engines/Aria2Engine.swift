@@ -257,7 +257,11 @@ final class Aria2Engine: DownloadEngine {
             storeOptions(options, for: gid)
             return gid
         case .torrentFile(let url):
-            let data = try Data(contentsOf: url)
+            // Baca di background: .torrent besar yang dibaca sinkron dari
+            // MainActor bisa mem-blok UI.
+            let data = try await Task.detached(priority: .utility) {
+                try Data(contentsOf: url)
+            }.value
             params = [data.base64EncodedString(), [] as [String], options]
             let result = try await rpc(method: "aria2.addTorrent", params: params)
             guard let gid = result as? String else { throw EngineError.rpcFailed("addTorrent tanpa gid") }

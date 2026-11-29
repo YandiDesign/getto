@@ -158,9 +158,13 @@ private struct SidebarRow: View {
         }
         .buttonStyle(.plain)
         .noFocusRing()
-        .focusable(false)
+        // .focusable(false) sengaja dihapus: itu mengeluarkan baris dari
+        // navigasi Tab / Full Keyboard Access pada macOS 13.
         .onHover { hovering = $0 }
         .accessibilityLabel(title)
         .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityAction(named: NSLocalizedString("a11y.selectCategory", value: "Pilih kategori", comment: "")) {
+            action()
+        }
     }
 }

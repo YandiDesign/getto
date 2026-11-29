@@ -98,6 +98,11 @@ enum Logger {
             try? fm.moveItem(at: logFileURL, to: backup)
         }
         try? text.write(to: logFileURL, atomically: true, encoding: .utf8)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: logFileURL.path)
+        let backup = URL(fileURLWithPath: logFileURL.path + ".1")
+        if fm.fileExists(atPath: backup.path) {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
+        }
     }
 
     static func revealLog() {

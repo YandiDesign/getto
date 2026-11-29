@@ -18,9 +18,15 @@ func formatSpeed(_ n: Int64) -> String {
 
 func formatETA(_ s: Int64) -> String {
     guard s > 0 else { return "—" }
-    if s >= 3600 { return String(format: "%d jam %d mnt", s / 3600, (s % 3600) / 60) }
-    if s >= 60 { return String(format: "%d mnt %d dtk", s / 60, s % 60) }
-    return "\(s) dtk"
+    if s >= 3600 {
+        return String(format: NSLocalizedString("eta.hours", value: "%d jam %d mnt", comment: ""),
+                      s / 3600, (s % 3600) / 60)
+    }
+    if s >= 60 {
+        return String(format: NSLocalizedString("eta.minutes", value: "%d mnt %d dtk", comment: ""),
+                      s / 60, s % 60)
+    }
+    return String(format: NSLocalizedString("eta.seconds", value: "%d dtk", comment: ""), s)
 }
 
 func iconForFile(_ name: String) -> String {

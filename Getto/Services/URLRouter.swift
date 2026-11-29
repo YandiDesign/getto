@@ -8,6 +8,20 @@ import Foundation
 /// jalur ganda yang bisa menambah unduhan dua kali (SwiftUI dan AppleEvent
 /// bisa menerima URL yang sama dalam satu kedipan).
 enum URLRouter {
+    /// Validasi terpusat untuk URL yang datang dari luar aplikasi (scheme,
+    /// ekstensi, drag-and-drop). Hanya http/https dengan host yang sah yang
+    /// diterima; `data:`, `blob:`, `file:`, `javascript:`, dan `ftp:` ditolak.
+    /// Magnet ditangani terpisah di `handle`.
+    nonisolated static func isAllowedIncomingURL(_ raw: String) -> Bool {
+        guard let comps = URLComponents(string: raw),
+              let scheme = comps.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = comps.host, !host.isEmpty,
+              comps.url != nil,
+              !raw.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else { return false }
+        return true
+    }
+
     private static let lock = NSLock()
     private static var lastKey = ""
     private static var lastTime: TimeInterval = 0
@@ -90,6 +104,10 @@ enum URLRouter {
            let data = Data(base64Encoded: encoded),
            let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: String] {
             headers = dict.filter { !$0.key.isEmpty && !$0.value.isEmpty }
+        }
+        guard isAllowedIncomingURL(link) else {
+            Logger.log("URL scheme ditolak: skema/host tidak sah")
+            return
         }
         QueueManager.shared.addLinks(link, headers: headers)
     }

@@ -20,11 +20,23 @@ xcodebuild -project Getto.xcodeproj \
   build
 
 APP="$ROOT/build/Getto.app"
-echo "Codesign binary pendukung..."
-find "$APP/Contents/MacOS" -type f -perm -111 -exec codesign --force -s - --options runtime {} \;
+HELPER_DIRS=("$APP/Contents/MacOS" "$APP/Contents/Resources/bin")
+for d in "${HELPER_DIRS[@]}"; do
+  [ -d "$d" ] || { echo "ERROR: direktori helper tidak ditemukan: $d"; exit 1; }
+done
+
+echo "Codesign semua executable di Contents/MacOS dan Contents/Resources/bin..."
+# -perm -111 juga mencakup .dylib conda (mode 755): semuanya harus bertanda
+# tangan supaya Gatekeeper/notarisasi tidak menemukan nested code tanpa tanda.
+while IFS= read -r -d '' f; do
+  codesign --force -s - --options runtime "$f"
+done < <(find "${HELPER_DIRS[@]}" -type f -perm -111 -print0)
 codesign --force --deep -s - --options runtime "$APP"
+
 echo "Verifikasi tanda tangan..."
-find "$APP/Contents/MacOS" -type f -perm -111 -exec codesign --verify --strict {} \;
+while IFS= read -r -d '' f; do
+  codesign --verify --strict "$f" || { echo "ERROR: verifikasi gagal: $f"; exit 1; }
+done < <(find "${HELPER_DIRS[@]}" -type f -perm -111 -print0)
 codesign --verify --strict --deep "$APP"
 echo "OK: $APP"
 codesign -dv "$APP" 2>&1 | sed -n '1,5p'

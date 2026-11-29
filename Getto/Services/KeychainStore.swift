@@ -36,7 +36,13 @@ enum KeychainStore {
         add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         let status = SecItemAdd(add as CFDictionary, nil)
         if status == errSecDuplicateItem {
-            SecItemUpdate(base as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+            let updated = SecItemUpdate(base as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+            if updated != errSecSuccess {
+                Logger.log("Keychain: gagal update entri \(key) (status \(updated))")
+            }
+        } else if status != errSecSuccess {
+            // Jangan diam: caller perlu tahu kredensial tidak tersimpan.
+            Logger.log("Keychain: gagal simpan entri \(key) (status \(status))")
         }
     }
 

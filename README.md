@@ -66,6 +66,10 @@ terunduh**, dengan tampilan dan perilaku khas aplikasi bawaan Apple.
   *Lanjutan* (tidak mengubah batas global).
 - Filter sidebar **Dalam Antrean** (queued) untuk melihat unduhan yang menunggu
   giliran.
+- **Aksi massal** untuk beberapa unduhan sekaligus: pause, resume, retry, ubah
+  prioritas, dan atur jadwal mulai.
+- **Undo delete**: setelah menghapus item ada kesempatan membatalkan (item/file
+  dikembalikan dari Sampah).
 
 ### 2. Download video & audio (YouTube, TikTok, Instagram, X, Facebook, Vimeo, …)
 - Mesin ekstraksi **yt-dlp** + **ffmpeg** dibundel di dalam aplikasi
@@ -86,6 +90,8 @@ terunduh**, dengan tampilan dan perilaku khas aplikasi bawaan Apple.
 - Buka file `.torrent` (drag & drop / dialog / dari Finder) dan magnet link.
 - Pilih file di dalam torrent (checkbox) sebelum mengunduh.
 - Statistik live: progres, kecepatan unduh/unggah, seeds/peers, rasio, ETA.
+- **Seeding status aktif** setelah unduhan selesai (status `seeding`) sampai
+  rasio/batas seeding tercapai; bisa dijeda/dilanjutkan seperti unduhan lain.
 - Kontrol pause, resume, hapus (+opsi hapus file), dan pengaturan lanjutan
   (port, batas upload/download, DHT, PEX, enkripsi, rasio seeding).
 
@@ -117,7 +123,12 @@ terunduh**, dengan tampilan dan perilaku khas aplikasi bawaan Apple.
 - **Menu bar extra**: ringkasan kecepatan + unduhan aktif + tempel cepat.
 - Badge progres di Dock, notifikasi selesai/gagal (dengan aksi
   *Tampilkan di Finder*), Dark/Light Mode + tampilan manual
-  (sistem/terang/gelap), VoiceOver dan navigasi keyboard penuh.
+  (sistem/terang/gelap), VoiceOver dan **navigasi keyboard penuh** (`⌘F` cari,
+  `Space` Quick Look, `⌘A` pilih semua, `Esc` keluar mode pilih).
+- **Statistik & empty state kontekstual**: kartu ringkasan di tampilan awal dan
+  pesan berbeda untuk antrean kosong, semua selesai, pencarian tanpa hasil, atau
+  filter yang tidak cocok. **Filter lanjutan** (status, kategori, situs,
+  rentang tanggal/ukuran) melengkapi filter sidebar.
 - **Dua bahasa**: Indonesia & Inggris — mengikuti sistem, atau dikunci di
   Pengaturan → Umum → Bahasa.
 - **Jalankan saat login** memakai `SMAppService` (Pengaturan → Umum).
@@ -148,8 +159,9 @@ terunduh**, dengan tampilan dan perilaku khas aplikasi bawaan Apple.
 - Badge toolbar menampilkan jumlah link yang dikirim; ringkasan antrean
   (aktif/antre/selesai/riwayat) ditampilkan di kartu status.
 - Shortcut: `⌘⇧G` membuka popup, `⌘⇧U` mengirim halaman aktif langsung.
-- Manifest firefox (`browser_specific_settings`) dan native host Firefox turut
-  dipasang saat **Pasang integrasi**.
+- **Firefox** didukung lewat ID `moz-extension://` (`browser_specific_settings`
+  / `getto@getto.app`); native host Firefox turut dipasang saat **Pasang
+  integrasi**.
 
 ---
 
@@ -199,7 +211,10 @@ terunduh**, dengan tampilan dan perilaku khas aplikasi bawaan Apple.
 
 1. Buka `chrome://extensions` → nyalakan **Developer mode** → **Load unpacked**
    → pilih folder `chrome-extension/`.
-2. Klik ikon puzzle 🧩 → pin 📌 Getto. Salin **ID ekstensi**.
+   Izin **`nativeMessaging` wajib** tercantum di `permissions` manifest — tanpa
+   izin ini `hello` ke native host gagal dan pengiriman jatuh ke URL scheme
+   (cookie/User-Agent/client hint tidak ikut).
+2. Klik ikon puzzle 🧩 → pin 📌 Getto. Salin **ID ekstensi** (32 karakter `a`–`p`).
 3. Getto → **Pengaturan (`⌘,`) → Browser** → tempel ID → **Pasang integrasi**
    (status harus *Terpasang*).
 4. Uji: klik ikon Getto → kartu status harus **"Terhubung ke Getto ✓"**
@@ -220,9 +235,20 @@ dimatikan dari kode. Baca Log di popup (`hello-error`, `token-missing`,
 ### Takeover unduhan & aturan situs
 
 Pengambilalihan unduhan besar (≥ 50 MB atau zip/dmg/pkg/iso/mp4) hanya
-membatalkan unduhan Chrome **setelah Getto memberi ack positif**. Kalau
-pengiriman gagal atau cuma sampai ke URL scheme, unduhan Chrome dibiarkan
-utuh dan kejadiannya dicatat di Log.
+membatalkan unduhan Chrome **setelah Getto memberi ack positif**. Bersama URL,
+ekstensi meneruskan **filename dan ukuran file** (`fileSize`) agar Getto bisa
+memutuskan takeover dan menyiapkan entri antrean.
+
+Alurnya **dua fase**:
+
+1. Kirim item ke Getto → tunggu ack **`accepted`** (bukan sekadar HTTP 200;
+   fallback `getto://` tidak dihitung sebagai ack).
+2. Setelah ack, ekstensi **mem-poll `/status`** sampai item benar-benar masuk
+   antrean/berjalan; baru unduhan Chrome dibatalkan dan dihapus.
+
+Kalau pengiriman gagal, ack negatif, polling tidak mencapai status aktif, atau
+cuma sampai ke URL scheme, unduhan Chrome dibiarkan utuh dan kejadiannya
+dicatat di Log.
 
 Pengaturan (⚙ di popup) → **Tanya dulu sebelum alihkan** memunculkan
 notifikasi konfirmasi; sampai kamu setuju, Chrome tetap mengunduh. **Aturan
@@ -325,7 +351,7 @@ oleh Getto — pakai **Pengaturan → Video → Cookie browser otomatis**
   | Helper | x86_64 | arm64 |
   |---|---|---|
   | yt-dlp | universal (satu file) | universal (satu file) |
-  | ffmpeg | evermeet static 6.1 | osxexperts static 8.0 |
+  | ffmpeg | evermeet static 6.1 | osxexperts static 9.1 |
   | aria2c | conda-forge + 10 dylib | conda-forge + 10 dylib |
 - `scripts/fetch-binaries.sh` mengisi kedua arch; `scripts/build.sh`
   membangun universal penuh.
@@ -355,15 +381,45 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 xcodebuild -project Getto.xcodeproj -scheme Getto -configuration Release build
 ```
 
-Jika punya akun Apple Developer, ganti `CODE_SIGN_IDENTITY` dan jalankan
-notarisasi (`notarytool`) sebelum distribusi.
+Semua helper unduhan ditandatangani ad-hoc + hardened runtime oleh
+`fetch-binaries.sh` (ffmpeg juga), lalu ditandatangani ulang di dalam `.app`
+oleh `build.sh` — termasuk semua executable di `Contents/Resources/bin/`.
+
+### Notarisasi (opsional)
+
+Butuh akun Apple Developer dan `.app`/DMG yang ditandatangani dengan sertifikat
+**Developer ID Application** (build ad-hoc di atas hanya untuk lokal):
+
+```bash
+# Opsi A: Apple ID + app-specific password
+export APPLE_ID="you@example.com" APPLE_TEAM_ID="XXXXXXXXXX" APPLE_APP_PASSWORD="xxxx-xxxx-xxxx-xxxx"
+# Opsi B: App Store Connect API key
+# export APPLE_API_KEY="KEYID" APPLE_API_ISSUER="ISSUERID" APPLE_API_KEY_PATH="/path/AuthKey_KEYID.p8"
+
+bash scripts/notarize.sh Getto.dmg
+# default bila tanpa argumen: build/Getto.dmg
+```
+
+Skrip mengirim via `xcrun notarytool submit --wait`, men-staple tiket dengan
+`xcrun stapler staple`, lalu memverifikasi `.app` di DMG dengan
+`spctl -a -vv -t install`. Kredensial dibaca dari environment saja — jangan
+disimpan di repository.
+
+### CI
+
+`.github/workflows/ci.yml` berjalan pada push dan pull request (macOS, memilih
+Xcode 15/14.3 bila tersedia): mengambil helper binary, menjalankan test Swift
+(`GettoTests`), build Release, dan test Node ekstensi bila
+`chrome-extension/tests/` tersedia.
+Workflow tidak meng-upload artefak atau memakai rahasia.
 
 ### Arsitektur kode
 
 ```
 Getto/            # App, Models, Engines, Services, Views, ViewModels, NativeHost, Resources
 chrome-extension/ # ekstensi MV3 (background, popup, content, icons)
-scripts/          # fetch-binaries.sh, build.sh, make-dmg.sh
+scripts/          # fetch-binaries.sh, build.sh, make-dmg.sh, notarize.sh
+.github/workflows/ # ci.yml (push + pull request)
 ```
 
 - Protokol `DownloadEngine` memisahkan UI dari mesin unduh.
@@ -376,9 +432,12 @@ scripts/          # fetch-binaries.sh, build.sh, make-dmg.sh
 - Keamanan: HTTP server hanya di **loopback** `127.0.0.1:17842` dan
   dilindungi token dari native messaging (header `X-Getto-Token`); rahasia
   disimpan di **Keychain**; log otomatis **diredaksi**.
-- Unit test: `GettoTests/GettoCoreTests.swift` (37 test) memakai
+- Unit test: `GettoTests/GettoCoreTests.swift` (44 test) memakai
   `@testable import Getto`, mencakup sanitasi header, normalisasi Google Drive,
-  checksum, bandwidth scheduler, retry, dan template nama file. Jalankan lewat
+  checksum, bandwidth scheduler (termasuk lintas tengah malam), validasi ID
+  ekstensi, filter skema URL, sanitasi riwayat, status takeover, retry, dan
+  template nama file. File sementara test dibuat di direktori unik di bawah
+  `~/tmp/scratch/getto-tests/` dan dibersihkan setelah tiap test. Jalankan lewat
   `xcodebuild -project Getto.xcodeproj -scheme GettoTests -configuration Debug
   test` (atau `⌘U` di Xcode).
 - State `QueueManager` diisolasi penuh ke `@MainActor`; helper murni bersifat
@@ -391,7 +450,8 @@ scripts/          # fetch-binaries.sh, build.sh, make-dmg.sh
 
 - Binary `aria2c` tidak punya rilis resmi static macOS; diambil dari
   conda-forge (atau build dari source — butuh clang).
-- Notarisasi Apple butuh akun Developer (opsional).
+- Notarisasi Apple butuh akun Developer (opsional) — lihat bagian
+  [Notarisasi](#notarisasi-opsional) di atas.
 - Tanpa fitur melewati DRM. Pengguna bertanggung jawab atas hak mengunduh
   konten dan kepatuhan pada ketentuan layanan situs & hukum hak cipta.
 - Mac Intel tidak bisa memutar/preview video **AV1** (YouTube Best/4K) lewat

@@ -6,9 +6,11 @@ import Network
 /// yang tidak bergantung pada Native Messaging (yang absen di sebagian
 /// environment Chromium) dan tidak memicu dialog "open with" seperti URL scheme.
 ///
-/// - POST /add        {url, cookies?, referer?, profile?, gettoEnabled?} → tambah unduhan
+/// - POST /add        {url, urls?, cookies?, referer?, profile?, filename?, fileSize?, priority?} → tambah unduhan
 /// - POST /open-sheet {} → buka sheet Tambah Unduhan
 /// - GET  /ping       → {ok, version} (tidak butuh token, untuk discovery)
+/// - GET  /status?id= → status satu item (dipakai ekstensi sebelum membatalkan unduhan Chrome)
+/// - POST /rotate-token → ganti token (butuh token lama)
 ///
 /// Keamanan:
 /// - listener diikat HANYA ke 127.0.0.1 (bukan 0.0.0.0/::);
@@ -23,6 +25,14 @@ final class LocalHTTPServer {
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "com.getto.app.localhttp")
 
+    /// Batasi koneksi konkuren dan waktu idle agar proses lokal lain tidak bisa
+    /// melakukan resource exhaustion terhadap server ini.
+    private let connectionLock = NSLock()
+    private var liveConnections: Set<ObjectIdentifier> = []
+    private var idleTimers: [ObjectIdentifier: DispatchWorkItem] = [:]
+    private static let maxConnections = 16
+    private static let idleTimeout: TimeInterval = 10
+
     private init() {}
 
     var isRunning: Bool { listener != nil }
@@ -31,7 +41,8 @@ final class LocalHTTPServer {
         guard listener == nil else { return }
         do {
             let params = NWParameters.tcp
-            params.allowLocalEndpointReuse = true
+            // JANGAN allowLocalEndpointReuse: proses lokal lain bisa mengikat
+            // port yang sama lebih dulu dan menerima X-Getto-Token dari ekstensi.
             // Perbaikan P0: NWListener(using: .tcp, on:) binds SEMUA interface.
             // requiredLocalEndpoint memaksa loopback saja. Di Swift 5 API-nya
             // adalah NWEndpoint.hostPort (NWHostEndpoint hanya ada di ObjC).
@@ -64,9 +75,51 @@ final class LocalHTTPServer {
 
     // MARK: - Koneksi
 
+    /// Ambil slot koneksi. Kembalikan false bila kuota penuh.
+    private func claimConnection(_ conn: NWConnection) -> Bool {
+        connectionLock.lock()
+        defer { connectionLock.unlock() }
+        let key = ObjectIdentifier(conn)
+        guard !liveConnections.contains(key), liveConnections.count < Self.maxConnections else { return false }
+        liveConnections.insert(key)
+        return true
+    }
+
+    /// Tandai koneksi selesai (idempoten) dan batalkan timer idle-nya.
+    private func releaseConnection(_ conn: NWConnection) {
+        let key = ObjectIdentifier(conn)
+        connectionLock.lock()
+        let existed = liveConnections.remove(key) != nil
+        let timer = idleTimers.removeValue(forKey: key)
+        connectionLock.unlock()
+        timer?.cancel()
+        if existed { conn.cancel() }
+    }
+
+    private func armIdleTimer(_ conn: NWConnection) {
+        let key = ObjectIdentifier(conn)
+        connectionLock.lock()
+        idleTimers[key]?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.releaseConnection(conn)
+        }
+        idleTimers[key] = work
+        connectionLock.unlock()
+        queue.asyncAfter(deadline: .now() + Self.idleTimeout, execute: work)
+    }
+
     private func handle(_ conn: NWConnection) {
+        guard claimConnection(conn) else { conn.cancel(); return }
+        armIdleTimer(conn)
         conn.stateUpdateHandler = { [weak self] state in
-            if case .ready = state { self?.receiveRequest(conn, buffer: Data()) }
+            switch state {
+            case .ready:
+                self?.receiveRequest(conn, buffer: Data())
+            case .cancelled, .failed:
+                self?.releaseConnection(conn)
+            default:
+                break
+            }
         }
         conn.start(queue: queue)
     }
@@ -77,11 +130,11 @@ final class LocalHTTPServer {
             var buf = buffer
             if let data = data, !data.isEmpty { buf.append(data) }
             if error != nil || buf.count > 1_048_576 + 8192 {
-                conn.cancel()
+                self.releaseConnection(conn)
                 return
             }
             guard let headerEnd = self.headerEnd(in: buf) else {
-                if isComplete { conn.cancel(); return }
+                if isComplete { self.releaseConnection(conn); return }
                 self.receiveRequest(conn, buffer: buf)
                 return
             }
@@ -89,7 +142,7 @@ final class LocalHTTPServer {
             let bodyStart = buf.index(headerEnd, offsetBy: 4)
             let body = Data(buf[bodyStart...])
             guard let headerText = String(data: headerData, encoding: .utf8) else {
-                conn.cancel()
+                self.releaseConnection(conn)
                 return
             }
             let lines = headerText.components(separatedBy: "\r\n")
@@ -100,7 +153,7 @@ final class LocalHTTPServer {
                 if kv.count == 2 { headers[kv[0].lowercased()] = kv[1] }
             }
             let declared = Int(headers["content-length"] ?? "0") ?? 0
-            guard declared >= 0 else { conn.cancel(); return }
+            guard declared >= 0 else { self.releaseConnection(conn); return }
             let contentLength = min(declared, 1_048_576)
             if body.count < contentLength {
                 // FIX: `remaining` harus sisa yang BELUM dibaca, bukan panjang
@@ -127,7 +180,7 @@ final class LocalHTTPServer {
             var b = body
             if let data = data, !data.isEmpty { b.append(data) }
             if error != nil || b.count > 1_048_576 {
-                conn.cancel()
+                self.releaseConnection(conn)
                 return
             }
             let left = remaining - (data?.count ?? 0)
@@ -172,14 +225,19 @@ final class LocalHTTPServer {
             let origin = rawOrigin.trimmingCharacters(in: .whitespacesAndNewlines)
             if origin.lowercased() == "null" { return false }
             let normalized = origin.hasSuffix("/") ? String(origin.dropLast()) : origin
-            let expected = "chrome-extension://\(NativeHostInstaller.savedExtensionID)"
-            guard normalized == expected else { return false }
+            let id = NativeHostInstaller.savedExtensionID
+            guard QueueManager.isValidExtensionID(id) else { return false }
+            let allowed = [
+                "chrome-extension://\(id)",
+                "moz-extension://\(id)"
+            ]
+            guard allowed.contains(normalized) else { return false }
         }
 
-        // `gettoEnabled` milik chrome.storage; bila ikut terkirim di payload,
-        // hormati. UserDefaults dipakai sebagai cadangan bila tersedia.
+        // `gettoEnabled` berasal dari chrome.storage dan ikut di payload.
+        // UserDefaults sengaja TIDAK dipakai: nilainya bisa basi dan memblokir
+        // semua request walau ekstensi mengirim flag true.
         if let flag = obj["gettoEnabled"] as? Bool, !flag { return false }
-        if let flag = UserDefaults.standard.object(forKey: "gettoEnabled") as? Bool, !flag { return false }
         return true
     }
 
@@ -188,7 +246,19 @@ final class LocalHTTPServer {
     private func dispatch(_ conn: NWConnection, requestLine: String, headers: [String: String], body: Data) {
         let parts = requestLine.split(separator: " ")
         let method = parts.count > 0 ? String(parts[0]).uppercased() : ""
-        let path = parts.count > 1 ? String(parts[1]).split(separator: "?").first.map(String.init) ?? "/" : "/"
+        let target = parts.count > 1 ? String(parts[1]) : "/"
+        let path = target.split(separator: "?").first.map(String.init) ?? "/"
+        let query = target.split(separator: "?", maxSplits: 1).dropFirst().first.map(String.init) ?? ""
+        let queryItems = URLComponents(string: "?" + query)?.queryItems ?? []
+
+        // CORS preflight dari popup berbasis fetch. Tidak mengubah state.
+        if method == "OPTIONS" {
+            self.respondRaw(conn, status: 204, body: Data(), extraHeaders: [
+                "Access-Control-Allow-Headers": "content-type, x-getto-token",
+                "Access-Control-Allow-Methods": "GET, POST, OPTIONS"
+            ])
+            return
+        }
 
         if method == "GET", path == "/ping" {
             self.respond(conn, status: 200, json: ["ok": true, "version": "1.0", "transport": "http"])
@@ -201,6 +271,21 @@ final class LocalHTTPServer {
             }
             DispatchQueue.main.async {
                 let items = QueueManager.shared.items
+                if let idString = queryItems.first(where: { $0.name == "id" })?.value,
+                   let id = UUID(uuidString: idString) {
+                    // Status satu item: dipakai ekstensi untuk memastikan Getto
+                    // benar-benar memegang berkas sebelum unduhan Chrome dibatalkan.
+                    let item = items.first { $0.id == id }
+                    ?? QueueManager.shared.history.first { $0.id == id }
+                    let json: [String: Any] = [
+                        "ok": item != nil,
+                        "status": item?.status.rawValue ?? "missing",
+                        "progress": item?.progress ?? 0,
+                        "transport": "http"
+                    ]
+                    self.respond(conn, status: item == nil ? 404 : 200, json: json)
+                    return
+                }
                 let json: [String: Any] = [
                     "ok": true,
                     "active": items.filter { $0.status == .downloading }.count,
@@ -217,7 +302,7 @@ final class LocalHTTPServer {
             self.respond(conn, status: 404, json: ["ok": false, "message": "tidak dikenal"])
             return
         }
-        guard path == "/add" || path == "/open-sheet" else {
+        guard path == "/add" || path == "/open-sheet" || path == "/rotate-token" else {
             self.respond(conn, status: 404, json: ["ok": false, "message": "tidak dikenal"])
             return
         }
@@ -229,22 +314,27 @@ final class LocalHTTPServer {
         }
 
         if path == "/add" {
-            let many = (obj["urls"] as? [String])?.filter {
-                !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            } ?? []
-            let single = obj["url"] as? String ?? ""
-            let links = many.isEmpty ? single : many.joined(separator: "\n")
-            guard !links.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                self.respond(conn, status: 400, json: ["ok": false, "message": "URL kosong"])
+            let candidates = (obj["urls"] as? [String]) ?? [obj["url"] as? String ?? ""]
+            let valid = candidates.filter { raw in
+                let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                return !t.isEmpty &&
+                    (t.lowercased().hasPrefix("magnet:?") || URLRouter.isAllowedIncomingURL(t))
+            }
+            guard !valid.isEmpty else {
+                self.respond(conn, status: 400, json: ["ok": false, "message": "Tidak ada URL http(s)/magnet yang sah"])
                 return
             }
+            let links = valid.joined(separator: "\n")
+            let filename = obj["filename"] as? String
+            let fileSize = (obj["fileSize"] as? NSNumber).map { Int64($0.int64Value) }
+            let priority = (obj["priority"] as? NSNumber).map { $0.intValue }
             var outHeaders: [String: String] = [:]
             if let c = obj["cookies"] as? String, !c.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 outHeaders["Cookie"] = c
             }
-            if let r = obj["referer"] as? String, !r.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                outHeaders["Referer"] = r
-            }
+            let referer = (obj["referrer"] as? String ?? obj["referer"] as? String ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !referer.isEmpty { outHeaders["Referer"] = referer }
             // Profil browser asli (UA + client hint): cookie sesi situs hanya
             // sah bila UA-nya sama dengan browser yang menerbitkannya.
             // Allowlist header ada terpusat di QueueManager.addLinks.
@@ -265,14 +355,34 @@ final class LocalHTTPServer {
                     for (k, v) in hints where !k.isEmpty && !v.isEmpty { outHeaders[k] = v }
                 }
             }
+            // `accepted` HANYA berarti item masuk antrean. Ekstensi harus
+            // mem-poll /status?id= sebelum membatalkan unduhan Chrome aslinya.
+            let done = DispatchSemaphore(value: 0)
+            var createdIDs: [UUID] = []
             DispatchQueue.main.async {
-                QueueManager.shared.addLinks(links, headers: outHeaders)
+                let created = QueueManager.shared.addLinks(links, headers: outHeaders)
+                createdIDs = created.map { $0.id }
+                if let first = created.first {
+                    QueueManager.shared.applyIncomingMetadata(
+                        id: first.id, filename: filename, fileSize: fileSize, priority: priority)
+                }
+                done.signal()
             }
+            _ = done.wait(timeout: .now() + 3)
             // Jangan log URL (bisa memuat token/query sensitif) atau nilai header.
             Logger.log("localhttp /add diterima")
-            self.respond(conn, status: 200, json: ["ok": true, "transport": "http",
-                                                   "cookiesSent": !outHeaders.isEmpty,
-                                                   "count": max(1, many.count)])
+            self.respond(conn, status: 200, json: [
+                "ok": true, "transport": "http", "accepted": true,
+                "id": createdIDs.first?.uuidString ?? "",
+                "ids": createdIDs.map { $0.uuidString },
+                "cookiesSent": !outHeaders.isEmpty,
+                "count": createdIDs.count
+            ])
+            return
+        }
+        if path == "/rotate-token" {
+            let rotated = GettoToken.rotate()
+            self.respond(conn, status: 200, json: ["ok": !rotated.isEmpty, "transport": "http"])
             return
         }
         if path == "/open-sheet" {
@@ -288,9 +398,19 @@ final class LocalHTTPServer {
 
     private func respond(_ conn: NWConnection, status: Int, json: [String: Any]) {
         let body = (try? JSONSerialization.data(withJSONObject: json)) ?? Data()
-        let text = "HTTP/1.1 \(status) \(status == 200 ? "OK" : "Error")\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
-        var out = Data(text.utf8)
+        respondRaw(conn, status: status, body: body, extraHeaders: ["Content-Type": "application/json"])
+    }
+
+    private func respondRaw(_ conn: NWConnection, status: Int, body: Data,
+                            extraHeaders: [String: String]) {
+        let reason = status == 200 ? "OK" : status == 204 ? "No Content" : status == 404 ? "Not Found" : "Error"
+        var headerText = "HTTP/1.1 \(status) \(reason)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n"
+        for (key, value) in extraHeaders { headerText += "\(key): \(value)\r\n" }
+        headerText += "\r\n"
+        var out = Data(headerText.utf8)
         out.append(body)
-        conn.send(content: out, completion: .contentProcessed { _ in conn.cancel() })
+        conn.send(content: out, completion: .contentProcessed { [weak self] _ in
+            self?.releaseConnection(conn)
+        })
     }
 }

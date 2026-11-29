@@ -92,7 +92,11 @@ final class PersistenceStore: PersistenceStoring {
 
     func saveHistory(_ items: [DownloadItem]) {
         do {
-            let data = try JSONEncoder().encode(items)
+            // Arsip riwayat tidak boleh membawa Cookie/Authorization per-item.
+            // Item di antrean aktif sudah dibersihkan di saveQueue, tetapi salinan
+            // yang diarsipkan dibuat dari item yang masih membawa header asli.
+            let safe = items.map { QueueManager.sanitizeHistoryItem($0) }
+            let data = try JSONEncoder().encode(safe)
             try writeSecure(data, to: historyURL)
         } catch {
             Logger.log("saveHistory gagal: \(error)")
@@ -121,6 +125,7 @@ final class PersistenceStore: PersistenceStoring {
     private func backupCorrupt(_ data: Data, name: String) {
         let url = baseURL.appendingPathComponent("\(name).corrupt-\(Int(Date().timeIntervalSince1970)).json")
         try? data.write(to: url, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         Logger.log("\(name).json korup — cadangan dibuat di \(url.lastPathComponent)")
     }
 

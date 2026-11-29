@@ -227,8 +227,6 @@
 "schedule.custom" = "Schedule…";
 "item.speedLimit" = "Speed limit (KB/s, 0 = global)";
 
-"sidebar.queued" = "Queued";
-
 /* Sprint 1 — torrent picker, playlist, subtitle defaults */
 "torrent.pickHint" = "Check the files you want to download.";
 "torrent.pickCount" = "%1$d of %2$d files";
@@ -269,3 +267,34 @@
 "settings.logEmpty" = "No log entries yet.";
 "err.badTorrentPort" = "Invalid torrent port (must be 1–65535).";
 "err.noAppSupport" = "Application Support directory not found.";
+
+/* Sprint 4 — accessibility, batch actions, sorting & empty state */
+"a11y.openDetail" = "Open details";
+"a11y.selectCategory" = "Select category";
+"eta.hours" = "%d h %d m";
+"eta.minutes" = "%d m %d s";
+"eta.seconds" = "%d s";
+"list.subtitle.active" = "%d items • %d active";
+"list.subtitle.count" = "%d items";
+"menu.add" = "Add Download…";
+"menu.showDetail" = "Show Detail Panel";
+"list.empty.search" = "No search results.";
+"list.empty.history" = "History is empty.";
+"list.empty.failed" = "No failed downloads.";
+"list.empty.active" = "No downloads are running.";
+"list.empty.queued" = "No downloads in the queue.";
+"list.empty.completed" = "No completed downloads yet.";
+"batch.title" = "Batch Actions";
+"batch.pause" = "Pause";
+"batch.resume" = "Resume";
+"batch.retry" = "Retry";
+"batch.priority" = "Change Priority";
+"batch.schedule" = "Schedule";
+"batch.tomorrow" = "Start Tomorrow";
+"batch.noSchedule" = "No Schedule";
+"batch.deselect" = "Deselect All";
+"sort.speed" = "Speed";
+"sort.progress" = "Progress";
+"sort.eta" = "Shortest ETA";
+"undo.message" = "Download removed from the list.";
+"undo.action" = "Undo";

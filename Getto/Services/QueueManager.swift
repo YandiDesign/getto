@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Combine
+import Network
 
 /// Jalankan blok di actor yang sama tanpa melintasi batas async. Dipakai
 /// di dalam class @MainActor supaya `inout` akses ke `items` tidak melewati
@@ -50,6 +51,9 @@ final class QueueManager: ObservableObject {
     let aria2 = Aria2Engine()
     private var pollTimer: Timer?
     private var lastProgressSave = Date.distantPast
+    private var saveWorkItem: DispatchWorkItem?
+    private var pathMonitor: NWPathMonitor?
+    private var wasOffline = false
     private var runningCount: Int { items.filter { $0.status == .downloading }.count }
 
     private let store: any PersistenceStoring
@@ -89,6 +93,7 @@ final class QueueManager: ObservableObject {
             mainRun { self.launchNextIfNeeded() }
             startPolling()
             startBandwidthScheduler()
+            startReachability()
         } catch {
             Logger.log("aria2 start gagal: \(error)")
             engineHealth = .failed
@@ -210,10 +215,47 @@ final class QueueManager: ObservableObject {
         pollTimer = nil
         bandwidthTimer?.invalidate()
         bandwidthTimer = nil
+        // Batalkan SEMUA task tertunda: retry engine bisa menyalakan ulang aria2
+        // setelah shutdown, retry item bisa meluncurkan unduhan baru.
+        engineRetryTask?.cancel()
+        engineRetryTask = nil
+        shutdownTask?.cancel()
+        shutdownTask = nil
+        saveWorkItem?.cancel()
+        saveWorkItem = nil
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        for task in retryTasks.values { task.cancel() }
+        retryTasks.removeAll()
+        for task in probeTasks.values { task.cancel() }
+        probeTasks.removeAll()
+        for task in torrentPrepareTasks.values { task.cancel() }
+        torrentPrepareTasks.removeAll()
+        for task in mediaTasks.values { task.cancel() }
+        mediaTasks.removeAll()
         aria2.shutdown()
         LocalHTTPServer.shared.stop()
         EngineProcessManager.shared.terminateAll()
-        self.store.saveQueue(items)
+        saveNow()
+    }
+
+    /// Jaringan kembali setelah putus: coba lancarkan antrean yang tertahan.
+    private func startReachability() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard let self else { return }
+            let online = path.status == .satisfied
+            Task { @MainActor in
+                let wasOffline = self.wasOffline
+                self.wasOffline = !online
+                guard online, wasOffline else { return }
+                Logger.log("jaringan kembali — lanjutkan antrean")
+                self.launchNextIfNeeded()
+            }
+        }
+        monitor.start(queue: DispatchQueue.global(qos: .utility))
+        pathMonitor = monitor
     }
 
     // MARK: - Tambah unduhan
@@ -270,6 +312,52 @@ final class QueueManager: ObservableObject {
             for (k, v) in dict where !k.isEmpty && !v.isEmpty { headers[k] = v }
         }
         return sanitizedHeaders(headers)
+    }
+
+    // MARK: - Helper validasi & sanitasi (murni, aman dipanggil dari mana saja)
+
+    /// ID ekstensi Chrome adalah 32 karakter `[a-p]` huruf kecil. Memvalidasi
+    /// mencegah ID sembarangan ditulis ke `allowed_origins`/`allowed_extensions`
+    /// dan mendapatkan token server lokal.
+    nonisolated static func isValidExtensionID(_ id: String) -> Bool {
+        guard id.utf8.count == 32 else { return false }
+        return id.utf8.allSatisfy { $0 >= 0x61 && $0 <= 0x70 } // a...p
+    }
+
+    /// Riwayat adalah arsip jangka panjang: jangan pernah menyimpan cookie atau
+    /// header otorisasi di `history.json`, walau file-nya berizin 0600.
+    nonisolated static func sanitizeHistoryItem(_ item: DownloadItem) -> DownloadItem {
+        var copy = item
+        copy.headers = [:]
+        return copy
+    }
+
+    /// Status yang menandakan Getto benar-benar memegang unduhan hasil takeover.
+    /// Ekstensi hanya boleh membatalkan unduhan Chrome setelah mencapai salah
+    /// satu dari status ini (bukan sekadar "accepted/queued").
+    nonisolated static func isTerminalTakeoverStatus(_ status: String) -> Bool {
+        switch status.lowercased() {
+        case "downloading", "seeding", "completed": return true
+        default: return false
+        }
+    }
+
+    /// Terapkan metadata yang dikirim ekstensi saat takeover (nama file asli,
+    /// ukuran, dan prioritas) ke item yang baru dibuat.
+    func applyIncomingMetadata(id: UUID, filename: String?, fileSize: Int64?, priority: Int?) {
+        guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
+        if let filename, !filename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            var safe = DownloadItem.sanitizedFileName(filename)
+            if (safe as NSString).pathExtension.isEmpty {
+                let ext = (items[idx].fileName as NSString).pathExtension
+                if !ext.isEmpty { safe += "." + ext }
+            }
+            items[idx].fileName = safe
+            items[idx].destinationPath = (settings.downloadDirectory as NSString).appendingPathComponent(safe)
+        }
+        if let fileSize, fileSize > 0 { items[idx].totalBytes = fileSize }
+        if let priority { items[idx].priority = min(2, max(0, priority)) }
+        save()
     }
 
     /// Pecah input multi-baris menjadi item; kembalikan item yang dibuat.
@@ -799,13 +887,13 @@ final class QueueManager: ObservableObject {
     /// Hapus banyak unduhan sekaligus (mode multi-pilih).
     /// - Parameter deleteFiles: true = hapus juga berkas di disk, false = cukup
     ///   hilangkan dari daftar dan biarkan berkasnya.
-    func cancel(_ targets: [DownloadItem], deleteFiles: Bool) {
+    func cancel(_ targets: [DownloadItem], deleteFiles: Bool, preserveHistory: Bool = false) {
         guard !targets.isEmpty else { return }
         var gidsToCancel: [String] = []
         var pathsToDelete: [String] = []
         for target in targets {
             guard let idx = items.firstIndex(where: { $0.id == target.id }) else { continue }
-            probeTasks.removeValue(forKey: items[idx].id)
+            probeTasks.removeValue(forKey: items[idx].id)?.cancel()
             retryTasks[items[idx].id]?.cancel()
             retryTasks.removeValue(forKey: items[idx].id)
             retryAttempts.removeValue(forKey: items[idx].id)
@@ -821,9 +909,11 @@ final class QueueManager: ObservableObject {
             if deleteFiles { pathsToDelete.append(items[idx].destinationPath) }
             let removedID = items[idx].id
             KeychainStore.deleteItemHeaders(for: removedID)
-            let historyCount = history.count
-            history.removeAll { $0.id == removedID }
-            if history.count != historyCount { self.store.saveHistory(history) }
+            if !preserveHistory {
+                let historyCount = history.count
+                history.removeAll { $0.id == removedID }
+                if history.count != historyCount { self.store.saveHistory(history) }
+            }
             items.remove(at: idx)
         }
         save()
@@ -926,7 +1016,9 @@ final class QueueManager: ObservableObject {
     func pauseAll() { items.filter { $0.status == .downloading || $0.status == .queued }.forEach { pause($0) } }
     func resumeAll() { items.filter { $0.status == .paused || $0.status == .failed }.forEach { resume($0) } }
     func clearCompleted(deleteFiles: Bool = false) {
-        cancel(items.filter { $0.status == .completed }, deleteFiles: deleteFiles)
+        // Item selesai sudah diarsipkan ke history; jangan ikut menghapus arsip.
+        cancel(items.filter { $0.status == .completed }, deleteFiles: deleteFiles,
+               preserveHistory: true)
     }
 
     /// Reset seluruh antrean (bukan hanya yang selesai).
@@ -1279,10 +1371,15 @@ final class QueueManager: ObservableObject {
                     changed = true
                 }
             }
-            for item in items where item.status == .downloading && item.engineId != nil && item.kind != .video && item.kind != .audio {
+            for item in items where (item.status == .downloading || item.status == .seeding)
+                                      && item.engineId != nil && item.kind != .video && item.kind != .audio {
                 do {
-                    if let st = try await aria2.status(engineId: item.engineId!) {
-                        self.rpcFailCount.removeValue(forKey: item.engineId!)
+                    guard let st = try await aria2.status(engineId: item.engineId!) else {
+                        // Respons RPC bukan dictionary: perlakukan seperti error,
+                        // kalau tidak item macet selamanya dengan gid basi.
+                        throw EngineError.rpcFailed("Status aria2 kosong.")
+                    }
+                    self.rpcFailCount.removeValue(forKey: item.engineId!)
                         mainRun {
                             guard let idx = self.items.firstIndex(where: { $0.id == item.id }) else { return }
                             self.items[idx].totalBytes = st.totalBytes
@@ -1333,6 +1430,20 @@ final class QueueManager: ObservableObject {
                                     value: "Mengambil metadata torrent…",
                                     comment: "")
                             } else if st.isComplete {
+                                // Torrent: unduhan selesai ≠ selesai total. Tetap
+                                // seeding sampai rasio yang diinginkan tercapai.
+                                if self.items[idx].isTorrent,
+                                   self.settings.torrentSeedRatioLimit > 0,
+                                   self.items[idx].ratio < self.settings.torrentSeedRatioLimit {
+                                    if self.items[idx].status != .seeding {
+                                        self.items[idx].status = .seeding
+                                        self.items[idx].phaseDescription = NSLocalizedString(
+                                            "torrent.seeding",
+                                            value: "Seeding hingga rasio tercapai…",
+                                            comment: "")
+                                        Logger.log("torrent \(self.items[idx].fileName) mulai seeding")
+                                    }
+                                } else {
                                 let donePath = self.items[idx].destinationPath
                                 let doneName = self.items[idx].fileName
                                 if !self.items[idx].isMedia && QueueManager.isHTMLInterstitial(path: donePath, fileName: doneName) {
@@ -1349,6 +1460,7 @@ final class QueueManager: ObservableObject {
                                 } else {
                                     self.items[idx].status = .completed
                                     self.items[idx].completedAt = Date()
+                                    self.items[idx].phaseDescription = nil
                                     self.retryAttempts[item.id] = nil
                                     if let mismatch = Self.checksumMismatch(
                                         path: donePath,
@@ -1369,6 +1481,7 @@ final class QueueManager: ObservableObject {
                                         self.archiveToHistory(self.items[idx])
                                     }
                                 }
+                                } // tutup cabang selesai (non-seeding)
                             } else if let err = st.errorMessage {
                                 self.items[idx].status = .failed
                                 self.items[idx].errorMessage = friendlyErrorMessage(err)
@@ -1394,8 +1507,7 @@ final class QueueManager: ObservableObject {
                                 }
                             }
                         }
-                        changed = true
-                    }
+                    changed = true
                 } catch {
                     Logger.log("poll \(item.fileName): \(error)")
                     // Gid basi (mis. aria2 restart): beri kesempatan 10x gagal (~5 dtk),
@@ -1557,7 +1669,22 @@ final class QueueManager: ObservableObject {
         NSApp.dockTile.badgeLabel = active > 0 ? "\(active)" : nil
     }
 
+    /// Tulis state ke disk dengan koalesensi 2 detik. Polling 0,5 dtk
+    /// sebelumnya memicu encode + atomic write tiap tick.
     private func save() {
+        saveWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            Task { @MainActor in self.store.saveQueue(self.items) }
+        }
+        saveWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
+    }
+
+    /// Tulis segera (dipakai saat aplikasi keluar / operasi destruktif).
+    private func saveNow() {
+        saveWorkItem?.cancel()
+        saveWorkItem = nil
         self.store.saveQueue(items)
     }
 
@@ -1582,5 +1709,31 @@ final class QueueManager: ObservableObject {
         }
         history.removeAll { ids.contains($0.id) }
         self.store.saveHistory(history)
+    }
+
+    /// Kembalikan salinan item yang baru saja dihapus (Undo). Menyimpan status,
+    /// progres, prioritas, jadwal, dan header persis seperti semula.
+    /// Undo hanya untuk "Hapus dari Daftar Saja" — berkas yang sudah pindah ke
+    /// Sampah sengaja tidak dikembalikan otomatis.
+    func restoreDeleted(_ restored: [DownloadItem], toHistory: Bool = false) {
+        guard !restored.isEmpty else { return }
+        let existingItems = Set(items.map { $0.id })
+        let existingHistory = Set(history.map { $0.id })
+        for item in restored {
+            if toHistory {
+                guard !existingHistory.contains(item.id) else { continue }
+                history.insert(item, at: 0)
+            } else {
+                guard !existingItems.contains(item.id) else { continue }
+                items.insert(item, at: 0)
+            }
+            if !item.headers.isEmpty { KeychainStore.setItemHeaders(item.headers, for: item.id) }
+        }
+        if toHistory {
+            store.saveHistory(history)
+        } else {
+            save()
+            launchNextIfNeeded()
+        }
     }
 }

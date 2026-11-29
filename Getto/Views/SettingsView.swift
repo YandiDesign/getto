@@ -24,6 +24,11 @@ struct SettingsView: View {
             browserTab.tabItem { Label(tr("settings.tab.browser", "Browser"), systemImage: "globe") }.tag(5)
             advancedTab.tabItem { Label(tr("settings.tab.advanced", "Lanjutan"), systemImage: "wrench") }.tag(6)
         }
+        // queue.settings bisa berubah dari DetailPanel/QueueManager; jaga agar
+        // salinan value di VM tetap sinkron (VM menyaring write-back -> no loop).
+        .onReceive(QueueManager.shared.$settings) { newSettings in
+            vm.syncFromQueue(newSettings)
+        }
         .frame(minWidth: 540, minHeight: 420)
         .padding()
     }

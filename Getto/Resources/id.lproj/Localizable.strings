@@ -1,7 +1,7 @@
 /* Bahasa Indonesia */
 "sidebar.all" = "Semua Unduhan";
 "sidebar.active" = "Sedang Berjalan";
-"sidebar.queued" = "Antre";
+"sidebar.queued" = "Dalam Antrean";
 "sidebar.done" = "Selesai";
 "sidebar.media" = "Video & Audio";
 "sidebar.failed" = "Gagal";
@@ -227,8 +227,6 @@
 "schedule.custom" = "Jadwalkan…";
 "item.speedLimit" = "Batas kecepatan (KB/s, 0 = global)";
 
-"sidebar.queued" = "Dalam Antrean";
-
 /* Sprint 1 — pemilih torrent, playlist, subtitle default */
 "torrent.pickHint" = "Centang berkas yang ingin diunduh.";
 "torrent.pickCount" = "%1$d dari %2$d berkas";
@@ -269,3 +267,34 @@
 "settings.logEmpty" = "Belum ada log.";
 "err.badTorrentPort" = "Port torrent tidak valid (harus 1–65535).";
 "err.noAppSupport" = "Direktori Application Support tidak ditemukan.";
+
+/* Sprint 4 — aksesibilitas, aksi massal, sortir & empty state */
+"a11y.openDetail" = "Buka detail";
+"a11y.selectCategory" = "Pilih kategori";
+"eta.hours" = "%d jam %d mnt";
+"eta.minutes" = "%d mnt %d dtk";
+"eta.seconds" = "%d dtk";
+"list.subtitle.active" = "%d item • %d sedang berjalan";
+"list.subtitle.count" = "%d item";
+"menu.add" = "Tambah Unduhan…";
+"menu.showDetail" = "Tampilkan Panel Detail";
+"list.empty.search" = "Tidak ada hasil pencarian.";
+"list.empty.history" = "Riwayat masih kosong.";
+"list.empty.failed" = "Tidak ada unduhan yang gagal.";
+"list.empty.active" = "Tidak ada unduhan yang sedang berjalan.";
+"list.empty.queued" = "Tidak ada unduhan dalam antrean.";
+"list.empty.completed" = "Belum ada unduhan yang selesai.";
+"batch.title" = "Aksi Massal";
+"batch.pause" = "Jeda";
+"batch.resume" = "Lanjutkan";
+"batch.retry" = "Unduh Ulang";
+"batch.priority" = "Ubah Prioritas";
+"batch.schedule" = "Jadwalkan";
+"batch.tomorrow" = "Mulai Besok";
+"batch.noSchedule" = "Tanpa Jadwal";
+"batch.deselect" = "Batalkan Pilihan";
+"sort.speed" = "Kecepatan";
+"sort.progress" = "Progres";
+"sort.eta" = "ETA tercepat";
+"undo.message" = "Unduhan dihapus dari daftar.";
+"undo.action" = "Urungkan";

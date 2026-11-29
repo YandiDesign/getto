@@ -1,0 +1,76 @@
+name: CI
+
+# Push & PR saja. Tidak ada upload artefak/rahasia: workflow ini hanya membangun
+# dan menguji. Token GITHUB_TOKEN dibatasi read-only.
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build & test (macOS)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Pilot Xcode 15 bila tersedia, fallback 14.3 / Xcode bawaan runner.
+      - name: Pilih Xcode
+        run: |
+          for app in /Applications/Xcode_15.2.app /Applications/Xcode_15.app \
+                     /Applications/Xcode_14.3.app /Applications/Xcode.app; do
+            if [ -d "$app/Contents/Developer" ]; then
+              sudo xcode-select -s "$app/Contents/Developer"
+              xcodebuild -version
+              exit 0
+            fi
+          done
+          echo "::error::Xcode tidak ditemukan di runner"
+          exit 1
+
+      # aria2c di-pin dari conda-forge dan tidak disimpan di repo:
+      # scripts/fetch-binaries.sh membutuhkan conda di PATH.
+      - name: Siapkan Conda (untuk aria2c)
+        uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniforge-version: latest
+          auto-update-conda: true
+
+      - name: Unduh & verifikasi helper binary
+        run: bash scripts/fetch-binaries.sh
+
+      - name: Unit test Swift (GettoTests)
+        run: |
+          xcodebuild -project Getto.xcodeproj \
+            -scheme GettoTests \
+            -configuration Debug \
+            -derivedDataPath build/DerivedData-CI \
+            CODE_SIGNING_ALLOWED=NO \
+            test
+
+      - name: Build Release (universal)
+        run: |
+          xcodebuild -project Getto.xcodeproj \
+            -scheme Getto \
+            -configuration Release \
+            -derivedDataPath build/DerivedData-CI \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Siapkan Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      # File test ekstensi masih opsional: jangan gagal bila belum dibuat.
+      - name: Unit test ekstensi (Node)
+        run: |
+          if [ -d chrome-extension/tests ]; then
+            node --test chrome-extension/tests/background.test.js
+          else
+            echo "chrome-extension/tests belum ada — dilewati"
+          fi

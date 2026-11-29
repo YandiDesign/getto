@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Security
+import Darwin
 
 /// Native Messaging host untuk ekstensi Chrome (Manifest V3).
 /// Protokol: stdin/stdout dengan prefix panjang 4-byte little-endian (uint32) + JSON.
@@ -14,7 +15,7 @@ import Security
 /// (ID ekstensi stabil, sama dengan `key` di manifest.json):
 /// `anjndmaheigemhmlojnfbjnllcddokdl`.
 
-private let appVersion = "1.0"
+private let appVersion = "1.1.0"
 private let localPort = 17842
 
 /// Target GettoNativeHost hanya mengompilasi main.swift, jadi helper token
@@ -26,24 +27,62 @@ private enum HostToken {
             .appendingPathComponent("Getto/http-token")
     }
 
+    /// Sama persis dengan GettoToken di app: lock inode yang sama supaya dua
+    /// proses yang start bersamaan tidak menghasilkan token yang berbeda.
     static func readOrCreate() -> String {
-        if let raw = try? String(contentsOf: url, encoding: .utf8) {
-            let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if token.count == 64, token.allSatisfy({ $0.isHexDigit }) { return token }
+        if let existing = read() { return existing }
+        return withLockedFile { fd in
+            if let existing = read() { return existing }
+            let token = makeToken()
+            write(token, to: fd)
+            return token
         }
+    }
+
+    static func read() -> String? {
+        guard let raw = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard token.count == 64, token.allSatisfy({ $0.isHexDigit }) else { return nil }
+        return token
+    }
+
+    private static func withLockedFile<T>(_ body: (Int32) -> T) -> T {
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                  withIntermediateDirectories: true)
+        let fd = url.path.withCString { open($0, O_RDWR | O_CREAT, mode_t(0o600)) }
+        guard fd >= 0 else { return body(-1) }
+        flock(fd, LOCK_EX)
+        defer { flock(fd, LOCK_UN); close(fd) }
+        return body(fd)
+    }
+
+    private static func write(_ token: String, to fd: Int32) {
+        guard fd >= 0 else {
+            try? token.write(to: url, atomically: true, encoding: .utf8)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            return
+        }
+        let bytes = Array(token.utf8)
+        lseek(fd, 0, SEEK_SET)
+        ftruncate(fd, 0)
+        bytes.withUnsafeBytes { raw in
+            var sent = 0
+            while sent < bytes.count {
+                let n = Darwin.write(fd, raw.baseAddress!.advanced(by: sent), bytes.count - sent)
+                if n <= 0 { break }
+                sent += n
+            }
+        }
+        fchmod(fd, mode_t(0o600))
+    }
+
+    private static func makeToken() -> String {
         var bytes = [UInt8](repeating: 0, count: 32)
         let status = bytes.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
-        let token: String
-        if status == errSecSuccess {
-            token = bytes.map { String(format: "%02x", $0) }.joined()
-        } else {
-            token = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "")
+        guard status == errSecSuccess else {
+            return (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "")
         }
-        let fm = FileManager.default
-        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? token.write(to: url, atomically: true, encoding: .utf8)
-        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-        return token
+        return bytes.map { String(format: "%02x", $0) }.joined()
     }
 }
 

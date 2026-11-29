@@ -1,4 +1,7 @@
 // Popup Getto: kirim tab, daftar media, tempel manual, pengaturan, status, salin ID.
+import { isVersionBelow, normalizePriority, normalizeSiteRules, normalizeHost } from "./utils.js";
+
+const MIN_APP_VERSION = "1.1";
 const toastEl = document.getElementById("toast");
 let toastTimer = null;
 let gettoEnabled = true;
@@ -78,6 +81,7 @@ const statusCard = document.getElementById("statusCard");
 const statusIcon = document.getElementById("statusIcon");
 const statusTitle = document.getElementById("statusTitle");
 const statusDetail = document.getElementById("statusDetail");
+const versionWarn = document.getElementById("versionWarn");
 
 function renderStatus(r) {
   statusCard.classList.remove("ok", "bad");
@@ -95,6 +99,10 @@ function renderStatus(r) {
     statusTitle.textContent = "Belum terhubung ke Getto";
     statusDetail.textContent = (r && r.error) || "Native host tidak merespon — kirim via getto:// (tanpa cookie/UA).";
   }
+  const old = (r && (r.versionWarning || isVersionBelow(r.version, MIN_APP_VERSION))) || false;
+  versionWarn.textContent = old
+    ? "⚠ Aplikasi Getto v" + (r.version || "?") + " — minimal v" + MIN_APP_VERSION + " diperlukan untuk takeover penuh."
+    : "";
 }
 
 chrome.runtime.sendMessage({ type: "ping-host" }, (r) => {
@@ -162,7 +170,7 @@ function sendUrl(u) {
 function renderMedia(list) {
   const box = document.getElementById("mediaList");
   document.getElementById("mediaCount").textContent = list.length;
-  box.innerHTML = "";
+  box.replaceChildren();
   if (!list.length) {
     const d = document.createElement("div");
     d.className = "empty";
@@ -181,6 +189,9 @@ function renderMedia(list) {
     if (poster) {
       const img = document.createElement("img");
       img.className = "thumb";
+      // Jangan mengirim URL halaman ke server gambar pihak ketiga.
+      img.setAttribute("referrerpolicy", "no-referrer");
+      img.setAttribute("loading", "lazy");
       img.src = poster;
       img.onerror = () => { img.replaceWith(iconBox(kind)); };
       tw.appendChild(img);
@@ -205,7 +216,7 @@ function renderMedia(list) {
     info.appendChild(meta);
     const btn = document.createElement("button");
     btn.className = "btn " + (i === 0 ? "btn-primary" : "btn-outline");
-    btn.innerHTML = "⬇ Unduh";
+    btn.textContent = "⬇ Unduh";
     btn.onclick = () => sendUrl(u);
     row.appendChild(tw);
     row.appendChild(info);
@@ -258,13 +269,17 @@ const askChk = document.getElementById("askChk");
 const rulesBox = document.getElementById("siteRules");
 const hostInput = document.getElementById("siteHostInput");
 const actionSel = document.getElementById("siteActionSel");
+const prioritySel = document.getElementById("prioritySel");
+const profileHostsBox = document.getElementById("profileHosts");
+const profileHostInput = document.getElementById("profileHostInput");
+const rulesIO = document.getElementById("rulesIO");
 
 document.getElementById("gearBtn").onclick = () => {
   settingsCard.classList.toggle("open");
 };
 
 function renderRules(rules) {
-  rulesBox.innerHTML = "";
+  rulesBox.replaceChildren();
   const hosts = Object.keys(rules).sort();
   if (!hosts.length) {
     const d = document.createElement("div");
@@ -298,12 +313,67 @@ function renderRules(rules) {
   });
 }
 
-function loadSettings() {
-  chrome.storage.sync.get({ takeover: true, askBeforeTakeover: false, siteRules: {} }, (cfg) => {
-    takeoverChk.checked = cfg.takeover !== false;
-    askChk.checked = !!cfg.askBeforeTakeover;
-    renderRules(cfg.siteRules || {});
+// Toggle kirim cookie/UA per host. true = izinkan, false = dikecualikan.
+function renderProfileHosts(map) {
+  profileHostsBox.replaceChildren();
+  const hosts = Object.keys(map).sort();
+  if (!hosts.length) {
+    const d = document.createElement("div");
+    d.className = "empty";
+    d.textContent = "Semua host menerima cookie/UA (default).";
+    profileHostsBox.appendChild(d);
+    return;
+  }
+  hosts.forEach((host) => {
+    const row = document.createElement("div");
+    row.className = "rule";
+    const h = document.createElement("span");
+    h.className = "host";
+    h.textContent = host;
+    h.title = host;
+    const tag = document.createElement("span");
+    tag.className = "tag privacy";
+    tag.textContent = map[host] === false ? "Dikecualikan" : "Cookie/UA ✓";
+    const toggle = document.createElement("input");
+    toggle.type = "checkbox";
+    toggle.checked = map[host] !== false;
+    toggle.title = "Kirim cookie & User-Agent ke " + host;
+    toggle.onchange = () => {
+      const next = { ...map, [host]: toggle.checked };
+      chrome.storage.sync.set({ [HOST_PREFERENCE_KEY]: next }, () => {
+        tag.textContent = toggle.checked ? "Cookie/UA ✓" : "Dikecualikan";
+        toast((toggle.checked ? "Diizinkan: " : "Dikecualikan: ") + host, "ok");
+      });
+    };
+    const del = document.createElement("button");
+    del.textContent = "✕";
+    del.title = "Hapus pengecualian " + host;
+    del.onclick = () => {
+      const next = { ...map };
+      delete next[host];
+      chrome.storage.sync.set({ [HOST_PREFERENCE_KEY]: next }, () => renderProfileHosts(next));
+    };
+    row.appendChild(h);
+    row.appendChild(tag);
+    row.appendChild(toggle);
+    row.appendChild(del);
+    profileHostsBox.appendChild(row);
   });
+}
+
+const HOST_PREFERENCE_KEY = "getto.profileHosts";
+
+function loadSettings() {
+  chrome.storage.sync.get(
+    { takeover: true, askBeforeTakeover: false, siteRules: {}, gettoPriority: "normal", [HOST_PREFERENCE_KEY]: {} },
+    (cfg) => {
+      takeoverChk.checked = cfg.takeover !== false;
+      askChk.checked = !!cfg.askBeforeTakeover;
+      prioritySel.value = normalizePriority(cfg.gettoPriority);
+      renderRules(cfg.siteRules || {});
+      renderProfileHosts(cfg[HOST_PREFERENCE_KEY] || {});
+    }
+  );
 }
 loadSettings();
 
@@ -317,11 +387,13 @@ askChk.onchange = () => {
     toast(askChk.checked ? "Tanya dulu aktif ✓" : "Tanya dulu mati", "ok");
   });
 };
+prioritySel.onchange = () => {
+  const priority = normalizePriority(prioritySel.value);
+  chrome.storage.sync.set({ gettoPriority: priority }, () => toast("Prioritas: " + priority + " ✓", "ok"));
+};
 document.getElementById("siteRuleAddBtn").onclick = () => {
-  let host = hostInput.value.trim().toLowerCase();
-  try { host = new URL(host.includes("://") ? host : "https://" + host).hostname.replace(/^www\./, ""); }
-  catch { toast("Host tidak valid", "err"); return; }
-  if (!host || !host.includes(".")) { toast("Host tidak valid", "err"); return; }
+  const host = normalizeHost(hostInput.value.trim());
+  if (!host) { toast("Host tidak valid", "err"); return; }
   chrome.storage.sync.get({ siteRules: {} }, (cfg) => {
     const rules = { ...(cfg.siteRules || {}), [host]: actionSel.value };
     chrome.storage.sync.set({ siteRules: rules }, () => {
@@ -329,6 +401,36 @@ document.getElementById("siteRuleAddBtn").onclick = () => {
       renderRules(rules);
       toast("Aturan " + host + " tersimpan ✓", "ok");
     });
+  });
+};
+document.getElementById("profileHostAddBtn").onclick = () => {
+  const host = normalizeHost(profileHostInput.value.trim());
+  if (!host) { toast("Host tidak valid", "err"); return; }
+  chrome.storage.sync.get({ [HOST_PREFERENCE_KEY]: {} }, (cfg) => {
+    const map = { ...(cfg[HOST_PREFERENCE_KEY] || {}), [host]: true };
+    chrome.storage.sync.set({ [HOST_PREFERENCE_KEY]: map }, () => {
+      profileHostInput.value = "";
+      renderProfileHosts(map);
+      toast("Preferensi " + host + " tersimpan ✓", "ok");
+    });
+  });
+};
+
+// ---------- impor / ekspor aturan situs (JSON) ----------
+document.getElementById("exportRulesBtn").onclick = () => {
+  chrome.storage.sync.get({ siteRules: {} }, (cfg) => {
+    const text = JSON.stringify(cfg.siteRules || {}, null, 2);
+    rulesIO.value = text;
+    navigator.clipboard?.writeText(text).catch(() => {});
+    toast("Aturan diekspor ke kotak teks ✓", "ok");
+  });
+};
+document.getElementById("importRulesBtn").onclick = () => {
+  const rules = normalizeSiteRules(rulesIO.value);
+  if (!rules) { toast("JSON tidak valid — format: {\"host.com\":\"allow\"|\"deny\"}", "err"); return; }
+  chrome.storage.sync.set({ siteRules: rules }, () => {
+    renderRules(rules);
+    toast("Aturan situs diimpor ✓", "ok");
   });
 };
 

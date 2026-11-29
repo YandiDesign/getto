@@ -4,8 +4,13 @@ import Combine
 /// Jembatan Settings UI <-> AppSettings (Codable) di QueueManager.
 @MainActor
 final class SettingsViewModel: ObservableObject {
+    /// Guard supaya penyalinan dari queue.settings tidak menulis balik dan
+    /// memicu publisher QueueManager secara berulang (loop tak hingga).
+    private var isSyncingFromQueue = false
+
     @Published var settings: AppSettings {
         didSet {
+            guard !isSyncingFromQueue else { return }
             if oldValue.launchAtLogin != settings.launchAtLogin {
                 LoginItemManager.setEnabled(settings.launchAtLogin)
             }
@@ -20,6 +25,15 @@ final class SettingsViewModel: ObservableObject {
     init() {
         settings = QueueManager.shared.settings
         refreshNativeHostStatus()
+    }
+
+    /// Salin nilai queue.settings yang berubah dari luar (mis. DetailPanel
+    /// menyalakan shutdownWhenDone) ke salinan UI. DidSet dilewati supaya
+    /// tidak menulis balik ke QueueManager.
+    func syncFromQueue(_ newValue: AppSettings) {
+        isSyncingFromQueue = true
+        settings = newValue
+        isSyncingFromQueue = false
     }
 
     func refreshNativeHostStatus() {

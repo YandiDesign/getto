@@ -7,6 +7,36 @@ import Foundation
 /// jaringan maupun aria2.
 final class GettoCoreTests: XCTestCase {
 
+    /// Direktori work unik untuk SATU test. Bersih-bersih tidak pernah menyentuh
+    /// direktori pemakai lain di ~/tmp/scratch/getto-tests.
+    private var testScratchDir: URL!
+
+    private static func scratchRoot() -> URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("tmp/scratch/getto-tests", isDirectory: true)
+    }
+
+    override func setUp() {
+        super.setUp()
+        let dir = Self.scratchRoot().appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        testScratchDir = dir
+    }
+
+    override func tearDown() {
+        if let dir = testScratchDir {
+            try? FileManager.default.removeItem(at: dir)
+            // Hapus induk hanya bila kosong — jangan pernah hapus file test/proses lain.
+            let parent = dir.deletingLastPathComponent()
+            if let names = try? FileManager.default.contentsOfDirectory(atPath: parent.path),
+               names.isEmpty {
+                try? FileManager.default.removeItem(at: parent)
+            }
+            testScratchDir = nil
+        }
+        super.tearDown()
+    }
+
     // MARK: - Header & URL
 
     func testHeaderAllowlistRejectsDangerousKeys() {
@@ -215,9 +245,7 @@ final class GettoCoreTests: XCTestCase {
     }
 
     func testFileChecksumKnownVectors() throws {
-        let dir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("tmp/scratch/getto-tests", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try XCTUnwrap(testScratchDir)
         let file = dir.appendingPathComponent("abc.txt")
         try Data("abc".utf8).write(to: file)
         XCTAssertEqual(fileChecksum(path: file.path, algorithm: .md5),
@@ -227,9 +255,7 @@ final class GettoCoreTests: XCTestCase {
     }
 
     func testChecksumMismatchMessage() throws {
-        let dir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("tmp/scratch/getto-tests", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try XCTUnwrap(testScratchDir)
         let file = dir.appendingPathComponent("mismatch.txt")
         try Data("abc".utf8).write(to: file)
         XCTAssertNil(QueueManager.checksumMismatch(
@@ -279,6 +305,101 @@ final class GettoCoreTests: XCTestCase {
         XCTAssertFalse(QueueManager.shouldShutdown(items: [item]))
     }
 
+    // MARK: - Integrasi ekstensi (helper core baru)
+
+    func testIsValidExtensionIDAcceptsLowercaseAP() {
+        let valid = "abcdefghijklmnopabcdefghijklmnop" // 32 char, a–p
+        XCTAssertEqual(valid.count, 32)
+        XCTAssertTrue(QueueManager.isValidExtensionID(valid))
+        XCTAssertTrue(QueueManager.isValidExtensionID(String(repeating: "a", count: 32)))
+        XCTAssertTrue(QueueManager.isValidExtensionID(String(repeating: "p", count: 32)))
+    }
+
+    func testIsValidExtensionIDRejectsMalformed() {
+        let valid = "abcdefghijklmnopabcdefghijklmnop"
+        XCTAssertFalse(QueueManager.isValidExtensionID(valid.uppercased()))
+        XCTAssertFalse(QueueManager.isValidExtensionID(String(valid.dropLast()) + "q"))
+        XCTAssertFalse(QueueManager.isValidExtensionID(String(valid.dropLast())))       // 31 char
+        XCTAssertFalse(QueueManager.isValidExtensionID(valid + "a"))                    // 33 char
+        XCTAssertFalse(QueueManager.isValidExtensionID(String(valid.dropLast()) + "-"))
+        XCTAssertFalse(QueueManager.isValidExtensionID(""))
+    }
+
+    func testIsAllowedIncomingURLAcceptsWebSchemes() {
+        for raw in ["http://example.com/f", "https://example.com/f", "HTTP://EXAMPLE.COM/f"] {
+            XCTAssertTrue(URLRouter.isAllowedIncomingURL(raw), raw)
+        }
+    }
+
+    func testIsAllowedIncomingURLRejectsNonWebSchemes() {
+        let rejected = [
+            "ftp://example.com/f",
+            "data:text/plain;base64,YWJj",
+            "blob:https://example.com/8f14e45f",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "getto://add?url=https%3A%2F%2Fexample.com"
+        ]
+        for raw in rejected {
+            XCTAssertFalse(URLRouter.isAllowedIncomingURL(raw), raw)
+        }
+    }
+
+    func testSanitizeHistoryItemClearsHeadersButKeepsMetadata() {
+        var item = DownloadItem(urlString: "https://a.test/file.zip",
+                                fileName: "file.zip",
+                                destinationPath: "/tmp/Downloads/file.zip",
+                                kind: .http,
+                                status: .completed,
+                                headers: ["Cookie": "session=abc",
+                                          "Authorization": "Bearer secret",
+                                          "Referer": "https://a.test/"])
+        item.totalBytes = 1234
+        item.downloadedBytes = 1234
+        item.priority = 0
+        item.numSeeds = 3
+
+        let clean = QueueManager.sanitizeHistoryItem(item)
+
+        XCTAssertTrue(clean.headers.isEmpty)
+        XCTAssertNil(clean.headers["Cookie"])
+        XCTAssertNil(clean.headers["Authorization"])
+        XCTAssertEqual(clean.id, item.id)
+        XCTAssertEqual(clean.urlString, item.urlString)
+        XCTAssertEqual(clean.fileName, item.fileName)
+        XCTAssertEqual(clean.destinationPath, item.destinationPath)
+        XCTAssertEqual(clean.kind, item.kind)
+        XCTAssertEqual(clean.status, item.status)
+        XCTAssertEqual(clean.totalBytes, 1234)
+        XCTAssertEqual(clean.downloadedBytes, 1234)
+        XCTAssertEqual(clean.priority, 0)
+        XCTAssertEqual(clean.numSeeds, 3)
+    }
+
+    func testIsTerminalTakeoverStatus() {
+        for raw in ["downloading", "seeding", "completed"] {
+            XCTAssertTrue(QueueManager.isTerminalTakeoverStatus(raw), raw)
+        }
+        for raw in ["queued", "failed", "missing", "paused"] {
+            XCTAssertFalse(QueueManager.isTerminalTakeoverStatus(raw), raw)
+        }
+    }
+
+    func testBandwidthWindowCrossesMidnightMinuteBoundary() {
+        let cal = Calendar(identifier: .gregorian)
+        func at(_ hour: Int, _ minute: Int) -> Date {
+            var comps = DateComponents()
+            comps.hour = hour
+            comps.minute = minute
+            comps.second = 0
+            return cal.date(from: comps)!
+        }
+        XCTAssertTrue(QueueManager.isWithinBandwidthWindow(now: at(23, 30), start: 23, end: 7))
+        XCTAssertTrue(QueueManager.isWithinBandwidthWindow(now: at(6, 59), start: 23, end: 7))
+        XCTAssertFalse(QueueManager.isWithinBandwidthWindow(now: at(7, 0), start: 23, end: 7))
+        XCTAssertFalse(QueueManager.isWithinBandwidthWindow(now: at(22, 59), start: 23, end: 7))
+    }
+
     // MARK: - UI helpers & state
 
     func testKeyHandlerEscapeAndSpace() {
@@ -303,10 +424,9 @@ final class GettoCoreTests: XCTestCase {
         completed.status = .completed
         XCTAssertFalse(QuickLookService.shouldPreview(item: completed, firstResponder: nil))
 
-        let dir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("tmp/scratch/getto-tests/preview.txt")
-        try? Data("x".utf8).write(to: dir)
-        completed.destinationPath = dir.path
+        let file = testScratchDir.appendingPathComponent("preview.txt")
+        try? Data("x".utf8).write(to: file)
+        completed.destinationPath = file.path
         XCTAssertTrue(QuickLookService.shouldPreview(item: completed, firstResponder: nil))
     }
 

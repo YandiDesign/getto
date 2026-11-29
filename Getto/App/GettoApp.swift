@@ -77,7 +77,8 @@ struct GettoApp: App {
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("Tambah Unduhan…") { showAdd = true }.keyboardShortcut("n", modifiers: .command)
+                Button(NSLocalizedString("menu.add", value: "Tambah Unduhan…", comment: "")) { showAdd = true }
+                    .keyboardShortcut("n", modifiers: .command)
             }
             CommandMenu(NSLocalizedString("menu.downloads", value: "Unduhan", comment: "")) {
                 Button(NSLocalizedString("menu.pauseAll", value: "Jeda Semua", comment: "")) { queue.pauseAll() }
@@ -89,10 +90,11 @@ struct GettoApp: App {
                     .keyboardShortcut("l", modifiers: [.command, .option])
                 Divider()
                 Button(NSLocalizedString("menu.clearDone", value: "Hapus yang Selesai", comment: "")) { queue.clearCompleted() }
-                Toggle("Tampilkan Panel Detail", isOn: $detailVisible).keyboardShortcut("d", modifiers: [.command, .shift])
+                Toggle(NSLocalizedString("menu.showDetail", value: "Tampilkan Panel Detail", comment: ""), isOn: $detailVisible)
+                    .keyboardShortcut("d", modifiers: [.command, .shift])
             }
             CommandGroup(after: .help) {
-                Button("Tampilkan Log") { Logger.revealLog() }
+                Button(NSLocalizedString("settings.showLog", value: "Tampilkan Log", comment: "")) { Logger.revealLog() }
             }
         }
 

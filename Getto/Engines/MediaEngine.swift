@@ -166,13 +166,27 @@ final class MediaEngine {
         return try await withCheckedThrowingContinuation { cont in
             let once = OnceGuard()
             do {
-                // Box agar aman dibaca/ditulis dari callback pipe background.
+                // State diakses dari callback pipe background DAN termination
+                // handler. Semua akses lewat snapshot/mutate yang dilindungi lock
+                // (class mutable biasa berisiko torn read pada array/string).
                 final class ProgressState {
-                    var base: Int64 = 0
-                    var total: Int64 = 0
-                    var errors: [String] = []
-                    var printedPath: String?
-                    var destinationPath: String?
+                    struct Snapshot {
+                        var base: Int64 = 0
+                        var total: Int64 = 0
+                        var errors: [String] = []
+                        var printedPath: String?
+                        var destinationPath: String?
+                    }
+                    private let lock = NSLock()
+                    private var storage = Snapshot()
+                    func snapshot() -> Snapshot {
+                        lock.lock(); defer { lock.unlock() }
+                        return storage
+                    }
+                    func mutate(_ body: (inout Snapshot) -> Void) {
+                        lock.lock(); defer { lock.unlock() }
+                        body(&storage)
+                    }
                 }
                 let state = ProgressState()
                 func resultFileURL(from path: String) -> URL? {
@@ -181,20 +195,22 @@ final class MediaEngine {
                     return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
                 }
                 func exactResultFile() -> URL? {
+                    let s = state.snapshot()
                     let fm = FileManager.default
-                    if let p = state.printedPath, let u = resultFileURL(from: p), fm.fileExists(atPath: u.path) {
+                    if let p = s.printedPath, let u = resultFileURL(from: p), fm.fileExists(atPath: u.path) {
                         return u
                     }
                     let tempExts: Set<String> = ["part", "ytdl", "temp", "tmp"]
-                    if let p = state.destinationPath, let u = resultFileURL(from: p),
+                    if let p = s.destinationPath, let u = resultFileURL(from: p),
                        !tempExts.contains(u.pathExtension.lowercased()),
                        fm.fileExists(atPath: u.path) { return u }
                     // Fallback terakhir: pencarian lama.
                     return MediaEngine.newestFile(in: destinationDirectory)
                 }
                 func report(_ pct: Double, _ speed: Int64, _ phase: String) {
-                    let grand = state.base + state.total
-                    let done = state.base + Int64(pct * Double(max(state.total, 0)))
+                    let s = state.snapshot()
+                    let grand = s.base + s.total
+                    let done = s.base + Int64(pct * Double(max(s.total, 0)))
                     onProgress(done, grand, speed, phase)
                 }
                 let proc = try EngineProcessManager.shared.launch(executable: ytDlp, arguments: args) { line in
@@ -203,21 +219,23 @@ final class MediaEngine {
                     let marker = "GETTO_FINAL_PATH="
                     if line.hasPrefix(marker) {
                         let p = String(line.dropFirst(marker.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !p.isEmpty { state.printedPath = p }
+                        if !p.isEmpty { state.mutate { $0.printedPath = p } }
                     }
                     if line.contains("[download] Destination:") {
                         if let r = line.range(of: "Destination: ") {
                             let p = String(line[r.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !p.isEmpty { state.destinationPath = p }
+                            if !p.isEmpty { state.mutate { $0.destinationPath = p } }
                         }
                         // Segmen baru (video, lalu audio): kunci total segmen lama sebagai basis.
-                        if state.total > 0 { state.base += state.total }
-                        state.total = 0
+                        state.mutate {
+                            if $0.total > 0 { $0.base += $0.total }
+                            $0.total = 0
+                        }
                     }
                     // Contoh: "[download]  42.1% of ~10.5MiB at 2.1MiB/s ETA 00:03"
                     if line.contains("[download]") && line.contains("%") {
                         let total = MediaEngine.parseTotalBytes(line: line)
-                        if total > 0 { state.total = total }
+                        if total > 0 { state.mutate { $0.total = total } }
                         report(MediaEngine.parseProgress(line: line), MediaEngine.parseSpeed(line: line), ph("phase.downloading", "Mengunduh"))
                     } else if line.contains("[Merger]") || line.contains("[Merge]") {
                         report(1.0, 0, ph("phase.merging", "Menggabungkan"))
@@ -227,8 +245,10 @@ final class MediaEngine {
                         report(1.0, 0, ph("phase.meta", "Menyematkan metadata"))
                     }
                     if line.hasPrefix("ERROR:") {
-                        state.errors.append(line)
-                        if state.errors.count > 8 { state.errors.removeFirst() }
+                        state.mutate {
+                            $0.errors.append(line)
+                            if $0.errors.count > 8 { $0.errors.removeFirst() }
+                        }
                     }
                     Logger.log("yt-dlp: \(line)")
                 }
@@ -239,14 +259,15 @@ final class MediaEngine {
                     once.fire {
                         if p.terminationStatus == 0 {
                             if let file = exactResultFile() {
-                                let grand = state.base + state.total
+                                let s = state.snapshot()
+                                let grand = s.base + s.total
                                 onProgress(grand, grand, 0, NSLocalizedString("phase.done", value: "Selesai", comment: ""))
                                 cont.resume(returning: file)
                             } else {
                                 cont.resume(throwing: EngineError.userFriendly(NSLocalizedString("err.noFile", value: "Unduhan selesai tetapi file hasil tidak ditemukan.", comment: "")))
                             }
                         } else {
-                            let tail = state.errors.suffix(3).joined(separator: "\n")
+                            let tail = state.snapshot().errors.suffix(3).joined(separator: "\n")
                             let msg = tail.isEmpty
                                 ? NSLocalizedString("err.videoFail", value: "Unduhan video gagal. Coba kualitas lain atau perbarui mesin yt-dlp.", comment: "")
                                 : tail

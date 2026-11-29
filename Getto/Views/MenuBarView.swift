@@ -7,8 +7,8 @@ struct MenuBarView: View {
     var body: some View {
         let active = queue.items.filter { $0.status == .downloading }
         let totalSpeed = active.reduce(0) { $0 + $1.speedBytesPerSec }
-        let isID = (Locale.preferredLanguages.first ?? "en").hasPrefix("id")
-        Text("\(formatSpeed(totalSpeed)) • \(active.count) \(isID ? "aktif" : "active")")
+        // Ikuti bahasa in-app lewat bundle, bukan Locale.preferredLanguages.
+        Text("\(formatSpeed(totalSpeed)) • \(active.count) \(NSLocalizedString("menubar.active", value: "aktif", comment: ""))")
             .font(.caption)
         Divider()
         if active.isEmpty {

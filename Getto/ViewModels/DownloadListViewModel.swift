@@ -10,6 +10,9 @@ enum SortOrder: String, CaseIterable {
     case biggest
     case smallest
     case priority
+    case fastest
+    case progress
+    case eta
 
     var label: String {
         switch self {
@@ -20,6 +23,9 @@ enum SortOrder: String, CaseIterable {
         case .biggest: return NSLocalizedString("sort.biggest", value: "Ukuran terbesar", comment: "")
         case .smallest: return NSLocalizedString("sort.smallest", value: "Ukuran terkecil", comment: "")
         case .priority: return NSLocalizedString("sort.priority", value: "Prioritas", comment: "")
+        case .fastest: return NSLocalizedString("sort.speed", value: "Kecepatan", comment: "")
+        case .progress: return NSLocalizedString("sort.progress", value: "Progres", comment: "")
+        case .eta: return NSLocalizedString("sort.eta", value: "ETA tercepat", comment: "")
         }
     }
 }
@@ -131,6 +137,24 @@ final class DownloadListViewModel: ObservableObject {
                 if $0.priority != $1.priority { return $0.priority < $1.priority }
                 return $0.createdAt > $1.createdAt
             }
+        case .fastest:
+            return list.sorted {
+                if $0.speedBytesPerSec != $1.speedBytesPerSec { return $0.speedBytesPerSec > $1.speedBytesPerSec }
+                return $0.createdAt > $1.createdAt
+            }
+        case .progress:
+            return list.sorted {
+                if $0.progress != $1.progress { return $0.progress > $1.progress }
+                return $0.createdAt > $1.createdAt
+            }
+        case .eta:
+            // Item tanpa ETA diletakkan di akhir; yang punya ETA diurut tercepat.
+            return list.sorted {
+                let a = $0.etaSeconds > 0 ? $0.etaSeconds : Int64.max
+                let b = $1.etaSeconds > 0 ? $1.etaSeconds : Int64.max
+                if a != b { return a < b }
+                return $0.createdAt > $1.createdAt
+            }
         }
     }
 
@@ -147,7 +171,7 @@ final class DownloadListViewModel: ObservableObject {
         case .all: return NSLocalizedString("sidebar.all", value: "Semua Unduhan", comment: "")
         case .history: return NSLocalizedString("sidebar.history", value: "Riwayat", comment: "")
         case .active: return NSLocalizedString("sidebar.active", value: "Sedang Berjalan", comment: "")
-        case .queued: return NSLocalizedString("sidebar.queued", value: "Antre", comment: "")
+        case .queued: return NSLocalizedString("sidebar.queued", value: "Dalam Antrean", comment: "")
         case .completed: return NSLocalizedString("sidebar.done", value: "Selesai", comment: "")
         case .torrents: return "Torrent"
         case .media: return NSLocalizedString("sidebar.media", value: "Video & Audio", comment: "")

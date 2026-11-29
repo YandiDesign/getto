@@ -3,6 +3,9 @@
 #   x86_64: yt-dlp 2026.08.19 (universal), ffmpeg evermeet 6.1, aria2 conda-forge 1.37.0 (hb6a4411_4)
 #   arm64 : yt-dlp 2026.08.19 (universal), ffmpeg osxexperts 9.1, aria2 conda-forge 1.37.0 (h01cec69_4)
 # SHA-256 diverifikasi dari scripts/helper-checksums.sha256. Gagal = exit != 0.
+# Hasil unduhan ffmpeg ditandatangani ad-hoc + hardened runtime setelah dipasang;
+# hash salinan setelah codesign juga tercatat di manifest supaya build ulang tidak
+# mengunduh ulang tanpa perlu. Verifikasi unduhan tetap memakai pin sumber asli.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BIN_DIR="$SCRIPT_DIR/../Getto/Resources/bin"
@@ -45,6 +48,35 @@ matches() { # key, file -> 0 bila cocok (tanpa output)
   [ "$got" = "$expected" ]
 }
 
+matches_any() { # file, key... -> 0 bila file cocok dengan salah satu pin
+  # Dipakai untuk ffmpeg: pin sumber asli ATAU pin salinan yang sudah
+  # ditandatangani runtime. Pin unduhan tidak pernah diubah/dilewati.
+  local file="$1"; shift
+  local key
+  for key in "$@"; do
+    matches "$key" "$file" && return 0
+  done
+  return 1
+}
+
+sign_helper() { # tandatangani ad-hoc + hardened runtime, lalu verifikasi
+  local f="$1"
+  echo "  codesign ad-hoc+runtime: $f"
+  codesign --force -s - --options runtime "$f"
+  codesign --verify --strict "$f"
+}
+
+assert_macho_arm64() { # verifikasi struktural tanpa menjalankan binary arm64
+  local f="$1" info
+  info="$(file -b "$f")"
+  if printf '%s' "$info" | grep -Eq 'Mach-O.*arm64'; then
+    echo "  OK arm64: $f ($info)"
+  else
+    echo "ERROR: $f bukan Mach-O arm64: $info"
+    exit 1
+  fi
+}
+
 download() { # url, tujuan
   local url="$1" dest="$2"
   echo "  unduh $url"
@@ -79,25 +111,36 @@ fetch_ytdlp() {
 
 fetch_ffmpeg_intel() {
   echo "== ffmpeg x86_64 evermeet 6.1 =="
-  if matches ffmpeg-intel/ffmpeg "$BIN_DIR/x86_64/ffmpeg"; then echo "  sudah sesuai pin"; return 0; fi
+  if matches_any "$BIN_DIR/x86_64/ffmpeg" \
+                 ffmpeg-intel/ffmpeg ffmpeg-intel/ffmpeg-runtime-signed; then
+    echo "  sudah sesuai pin"; return 0
+  fi
   download "https://evermeet.cx/ffmpeg/ffmpeg-6.1.zip" "$TMP/ffmpeg-intel.zip"
   verify_file ffmpeg-intel.zip "$TMP/ffmpeg-intel.zip"
   mkdir -p "$TMP/ffmpeg-intel"
   unzip -o -j "$TMP/ffmpeg-intel.zip" "ffmpeg" -d "$TMP/ffmpeg-intel"
   verify_file ffmpeg-intel/ffmpeg "$TMP/ffmpeg-intel/ffmpeg"
   install -m 755 "$TMP/ffmpeg-intel/ffmpeg" "$BIN_DIR/x86_64/ffmpeg"
+  # evermeet mengirim binary tanpa tanda tangan — tandatangani di sini.
+  sign_helper "$BIN_DIR/x86_64/ffmpeg"
 }
 
 fetch_ffmpeg_arm() {
   # evermeet tidak punya build Apple Silicon; osxexperts static 9.1 (URL lama 80arm sudah 404).
   echo "== ffmpeg arm64 osxexperts 9.1 =="
-  if matches ffmpeg-arm/ffmpeg "$BIN_DIR/arm64/ffmpeg"; then echo "  sudah sesuai pin"; return 0; fi
+  if matches_any "$BIN_DIR/arm64/ffmpeg" \
+                 ffmpeg-arm/ffmpeg ffmpeg-arm/ffmpeg-runtime-signed; then
+    echo "  sudah sesuai pin"; return 0
+  fi
   download "https://www.osxexperts.net/ffmpeg91arm.zip" "$TMP/ffmpeg-arm.zip"
   verify_file ffmpeg-arm.zip "$TMP/ffmpeg-arm.zip"
   mkdir -p "$TMP/ffmpeg-arm"
   unzip -o -j "$TMP/ffmpeg-arm.zip" "ffmpeg" -d "$TMP/ffmpeg-arm"
   verify_file ffmpeg-arm/ffmpeg "$TMP/ffmpeg-arm/ffmpeg"
   install -m 755 "$TMP/ffmpeg-arm/ffmpeg" "$BIN_DIR/arm64/ffmpeg"
+  # Vendor sudah memberi tanda tangan linker ad-hoc; ganti dengan runtime ad-hoc
+  # agar konsisten dengan helper lain dan README.
+  sign_helper "$BIN_DIR/arm64/ffmpeg"
 }
 
 fetch_aria2() {
@@ -108,7 +151,13 @@ fetch_aria2() {
   # manifest dipakai ketat hanya untuk hasil unduhan conda (build bisa beda bytes).
   if [ -x "$BIN_DIR/$arch/aria2c" ] &&
      "$BIN_DIR/$arch/aria2c" --version 2>/dev/null | grep -q "$ARIA2_VERSION"; then
-    echo "  sudah sesuai versi (vendored)"; return 0
+    echo "  sudah sesuai versi (vendored)"
+    # fix_rpaths mengubah load command sehingga tanda tangan lama bisa invalid.
+    if ! codesign --verify --strict "$BIN_DIR/$arch/aria2c" >/dev/null 2>&1; then
+      echo "  tanda tangan invalid — tandatangani ulang"
+      sign_helper "$BIN_DIR/$arch/aria2c"
+    fi
+    return 0
   fi
   if ! command -v conda >/dev/null 2>&1; then
     echo "ERROR: butuh conda untuk aria2 $arch. Lihat README."; exit 1
@@ -126,6 +175,8 @@ fetch_aria2() {
     if [ -f "$scratch/lib/$d" ]; then cp "$scratch/lib/$d" "$BIN_DIR/$arch/"; else echo "WARN: $d tak ada ($arch)"; fi
   done
   fix_rpaths "$BIN_DIR/$arch"
+  # install_name_tool mengubah rely path → tanda tangan conda jadi invalid.
+  sign_helper "$BIN_DIR/$arch/aria2c"
 }
 
 fetch_ytdlp
@@ -145,4 +196,26 @@ if [ "$(uname -m)" = "x86_64" ]; then
 fi
 file ./x86_64/aria2c ./x86_64/ffmpeg ./arm64/aria2c ./arm64/ffmpeg
 lipo -info ./x86_64/yt-dlp | tail -1
+
+echo "== Verifikasi struktur arm64 (tanpa eksekusi) =="
+assert_macho_arm64 ./arm64/ffmpeg
+assert_macho_arm64 ./arm64/aria2c
+if ! lipo -archs ./arm64/yt-dlp | grep -qw arm64; then
+  echo "ERROR: yt-dlp tidak punya slice arm64"; exit 1
+fi
+if [ "$(uname -m)" = "arm64" ]; then
+  echo "  Mesin Apple Silicon: slice arm64 bisa dijalankan."
+  ./arm64/ffmpeg -version 2>/dev/null | head -1
+else
+  echo "  INFO: mesin $(uname -m) tidak bisa menjalankan binary arm64 —"
+  echo "  struktur (file/lipo) dan tanda tangan tetap diverifikasi di sini."
+fi
+
+echo "== Verifikasi tanda tangan helper =="
+for f in ./x86_64/yt-dlp ./x86_64/ffmpeg ./x86_64/aria2c \
+         ./arm64/yt-dlp ./arm64/ffmpeg ./arm64/aria2c; do
+  codesign --verify --strict "$f" || { echo "ERROR: tanda tangan invalid: $f"; exit 1; }
+  echo "  OK tanda tangan: $f"
+done
+
 echo "Selesai. Binary terverifikasi di $BIN_DIR/{x86_64,arm64}"

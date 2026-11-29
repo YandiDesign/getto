@@ -41,3 +41,17 @@ Getto/Resources/bin/
 .env
 .env.*
 secrets.*
+*.apple-credential
+*.apple-credentials
+AuthKey_*.p8
+*.p8
+*.notary/
+
+# File temporary / coba-coba (jangan pernah ikut ke commit)
+.tmp/
+tmp/
+*.tmp
+*.temp
+*.swp
+*.bak
+*.log

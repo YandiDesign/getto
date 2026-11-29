@@ -22,7 +22,8 @@ enum NativeHostInstaller {
 
     /// ID terakhir yang dipasang via tombol (tersimpan antar launch).
     static var savedExtensionID: String {
-        UserDefaults.standard.string(forKey: idDefaultsKey) ?? placeholderID
+        let saved = UserDefaults.standard.string(forKey: idDefaultsKey) ?? ""
+        return QueueManager.isValidExtensionID(saved) ? saved : placeholderID
     }
 
     /// Tulis manifest ke semua browser. Kembalikan daftar yang berhasil.
@@ -31,7 +32,10 @@ enum NativeHostInstaller {
     @discardableResult
     static func install(extensionID: String) -> [String] {
         let id = extensionID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !id.isEmpty else { return [] }
+        guard QueueManager.isValidExtensionID(id) else {
+            Logger.log("ID ekstensi ditolak (harus 32 karakter a-p)")
+            return []
+        }
         UserDefaults.standard.set(id, forKey: idDefaultsKey)
         let installed = writeManifest(extensionID: id)
         _ = writeFirefoxManifest()

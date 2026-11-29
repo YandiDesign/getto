@@ -122,6 +122,13 @@
   }
   .ruleadd input { flex: 1; }
   .ruleadd .btn { padding: 5px 9px; font-size: 11.5px; }
+  .ruleadd textarea {
+    width: 100%; min-height: 56px; resize: vertical; font-size: 11px;
+    padding: 6px; border-radius: 8px; border: 1px solid #bcd3f2;
+    background: #fff; color: #1c2b4a; font-family: ui-monospace, monospace;
+  }
+  .rule .tag.privacy { background: #e8e9f8; color: #4a4d86; }
+  .versionwarn { display: block; color: #a33420; font-size: 10.5px; margin-top: 2px; }
   /* ---------- switch ---------- */
   .switch { position: relative; display: inline-block; width: 40px; height: 23px; flex: none; }
   .switch input { opacity: 0; width: 0; height: 0; }
@@ -166,7 +173,7 @@
   <div class="card" id="statusCard">
     <div class="rowhead">
       <span class="tile" id="statusIcon">○</span>
-      <div class="txt"><b id="statusTitle">Memeriksa koneksi…</b><span id="statusDetail">Menghubungi native host Getto.</span><span id="queueStat" style="font-size:10.5px;color:#6b7d99"></span></div>
+      <div class="txt"><b id="statusTitle">Memeriksa koneksi…</b><span id="statusDetail">Menghubungi native host Getto.</span><span id="versionWarn" class="versionwarn"></span><span id="queueStat" style="font-size:10.5px;color:#6b7d99"></span></div>
     </div>
   </div>
 
@@ -196,6 +203,32 @@
         <button class="btn btn-outline" id="siteRuleAddBtn">+</button>
       </div>
       <small>Izinkan = selalu alihkan; Jangan alihkan = selalu biarkan Chrome (mengalahkan tanya dulu).</small>
+    </div>
+    <div class="setrow setblock">
+      <b>Prioritas unduhan</b>
+      <select id="prioritySel" style="font-size:11.5px;padding:5px 6px;border-radius:8px;border:1px solid #bcd3f2;background:#fff;color:#1c2b4a;">
+        <option value="low">Rendah</option>
+        <option value="normal" selected>Normal</option>
+        <option value="high">Tinggi</option>
+      </select>
+    </div>
+    <div class="setrow setblock">
+      <b>Kirim cookie &amp; User-Agent</b>
+      <div id="profileHosts"></div>
+      <div class="ruleadd">
+        <input type="text" id="profileHostInput" placeholder="contoh.com" spellcheck="false">
+        <button class="btn btn-outline" id="profileHostAddBtn">+</button>
+      </div>
+      <small>Host dengan toggle mati tidak mengirim cookie, User-Agent, atau client hint.</small>
+    </div>
+    <div class="setrow setblock">
+      <b>Impor / Ekspor aturan situs</b>
+      <textarea id="rulesIO" spellcheck="false" placeholder='{"contoh.com":"deny"}'></textarea>
+      <div class="ruleadd">
+        <button class="btn btn-outline" id="exportRulesBtn">Ekspor</button>
+        <button class="btn btn-outline" id="importRulesBtn">Impor</button>
+      </div>
+      <small>Ekspor menyalin JSON aturan ke kotak ini; impor mengganti seluruh aturan situs.</small>
     </div>
   </div>
 
@@ -242,6 +275,6 @@
     <pre id="logPre" style="margin-top:8px;max-height:160px;overflow:auto;font-size:10.5px;background:rgba(28,43,74,0.06);border-radius:8px;padding:8px;white-space:pre-wrap;word-break:break-all;">(belum dimuat)</pre>
   </div>
 
-  <script src="popup.js"></script>
+  <script type="module" src="popup.js"></script>
 </body>
 </html>

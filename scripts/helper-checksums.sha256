@@ -7,6 +7,12 @@ a1d9289404b353619749d5d7108b8ded5c1be0d10d236ac13d2d4fc67f89b65b  ffmpeg-intel.z
 ca8945e5eef946a246d29c943b21f10db345a2ef050dd7ea1c77f877277dc2fa  ffmpeg-intel/ffmpeg
 2d645bb619ba294ae7a4f7a01aa251d549610bfdcd82c7ec03fc963afcb59d5a  ffmpeg-arm.zip
 f3cc9de031a39020b7285a62667b951949a0377483b7cbf708c7126234fda34f  ffmpeg-arm/ffmpeg
+# Hash salinan SETELAH `codesign --force -s - --options runtime` (nama file `ffmpeg`).
+# Hanya dipakai fetch-binaries.sh untuk mengenali cache yang sudah ditandatangani;
+# verifikasi hasil UNDUH tetap memakai pin sumber di atas. Bila versi codesign
+# berbeda menghasilkan hash lain, script mengunduh ulang lalu menandatangani lagi.
+b70c240e3043c894fe4f1015a3975cbd39a96c1bb92b2a6e2c2603cd5d7a3b25  ffmpeg-intel/ffmpeg-runtime-signed
+70eedd072e1ce1e962ab7a1d84571619723d4feb357ddb7efe0f12ffa41d755c  ffmpeg-arm/ffmpeg-runtime-signed
 1f204230f0743a7a88a2f144ac6c4e8da3ae021da098a5ebfcd8ea426d5584dc  aria2-osx-64/aria2c
 48fcb13e87e87821c4757d4f7024d2bd8c40b4ca81171e38292ae509c0dda41b  aria2-osx-64/libaria2.0.dylib
 811be9c461a922075863865917752e3cb5fa255bc078603fe978af60909cdeeb  aria2-osx-arm64/aria2c
