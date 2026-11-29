@@ -205,7 +205,8 @@ final class Aria2Engine: DownloadEngine {
 
     // MARK: - DownloadEngine
 
-    func add(urlString: String, fileName: String, destinationDirectory: String, segments: Int, headers: [String: String] = [:]) async throws -> String {
+    func add(urlString: String, fileName: String, destinationDirectory: String, segments: Int,
+             headers: [String: String] = [:], checksum: ExpectedChecksum? = nil) async throws -> String {
         guard URL(string: urlString) != nil else { throw EngineError.invalidURL }
         let safe = DownloadItem.sanitizedFileName(fileName)
         var options: [String: Any] = [
@@ -215,6 +216,7 @@ final class Aria2Engine: DownloadEngine {
             "max-connection-per-server": "\(max(1, min(16, segments)))",
             "continue": "true"
         ]
+        if let checksum { options["checksum"] = checksum.aria2Value }
         // Header kustom per unduhan (Cookie/Referer browser, auth).
         // Format aria2: array "Nama: nilai"; CR/LF dan kunci bukan token dibuang.
         let headerLines = headers.compactMap { key, value -> String? in
@@ -232,8 +234,17 @@ final class Aria2Engine: DownloadEngine {
     }
 
     /// Tambah torrent dari file .torrent lokal (base64) atau magnet link.
-    func addTorrent(source: TorrentSource, destinationDirectory: String, selectedIndexes: [Int]? = nil) async throws -> String {
+    /// - `paused`: tambah dalam keadaan jeda agar daftar file bisa dipilih dulu
+    ///   sebelum unduhan dimulai (dipakai TorrentFilePickerSheet).
+    /// - `downloadLimitKBps`: batas unduh torrent per item (0 = tanpa batas).
+    func addTorrent(source: TorrentSource, destinationDirectory: String,
+                    selectedIndexes: [Int]? = nil, paused: Bool = false,
+                    downloadLimitKBps: Int = 0) async throws -> String {
         var options: [String: Any] = ["dir": destinationDirectory]
+        if paused { options["pause"] = "true" }
+        if downloadLimitKBps > 0 {
+            options["max-download-limit"] = "\(downloadLimitKBps)K"
+        }
         if let idx = selectedIndexes, !idx.isEmpty {
             options["select-file"] = idx.map(String.init).joined(separator: ",")
         }

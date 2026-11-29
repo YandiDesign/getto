@@ -54,18 +54,20 @@ enum URLRouter {
         var lines = trimmed.components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        if !QueueManager.shared.settings.handleMagnetLinksEnabled {
-            let before = lines.count
-            lines.removeAll { $0.lowercased().hasPrefix("magnet:") }
-            if lines.count != before { Logger.log("magnet diabaikan (nonaktif di pengaturan)") }
-        }
         guard !lines.isEmpty else { return }
         DispatchQueue.main.async {
+            if !QueueManager.shared.settings.handleMagnetLinksEnabled {
+                let before = lines.count
+                lines.removeAll { $0.lowercased().hasPrefix("magnet:") }
+                if lines.count != before { Logger.log("magnet diabaikan (nonaktif di pengaturan)") }
+            }
+            guard !lines.isEmpty else { return }
             NSApp.activate(ignoringOtherApps: true)
             QueueManager.shared.addLinks(lines.joined(separator: "\n"))
         }
     }
 
+    @MainActor
     private static func handleGetto(_ url: URL) {
         guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             openAddSheet()

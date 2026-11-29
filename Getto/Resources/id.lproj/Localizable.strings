@@ -228,3 +228,44 @@
 "item.speedLimit" = "Batas kecepatan (KB/s, 0 = global)";
 
 "sidebar.queued" = "Dalam Antrean";
+
+/* Sprint 1 — pemilih torrent, playlist, subtitle default */
+"torrent.pickHint" = "Centang berkas yang ingin diunduh.";
+"torrent.pickCount" = "%1$d dari %2$d berkas";
+"add.playlist.load" = "Muat playlist / kanal";
+"add.playlist.empty" = "Playlist kosong atau tidak didukung.";
+"add.playlist.title" = "Playlist — %d video";
+"settings.defaultSubtitle" = "Bahasa subtitle default";
+
+/* Sprint 2 — keandalan, checksum, aksi pasca unduh */
+"engine.unavailable" = "Mesin unduh tidak dapat dijalankan. Periksa instalasi Getto lalu coba lagi.";
+"err.checksum" = "Checksum tidak cocok. Diharapkan %1$@, didapat %2$@.";
+"add.checksumHint" = "Checksum (md5:… atau sha256:…)";
+"settings.autoOpen" = "Buka file otomatis setelah selesai";
+"settings.autoUnarchive" = "Ekstrak arsip otomatis (zip/tar)";
+"settings.organize" = "Rapikan ke folder per kategori";
+"settings.retry" = "Retry unduhan gagal: %d kali";
+"settings.engineRetry" = "Retry mesin gagal: %d kali";
+"quit.title" = "Hentikan unduhan yang berjalan?";
+"quit.message" = "%d unduhan masih aktif. Unduhan akan dijeda dan dapat dilanjutkan lain kali.";
+"quit.stop" = "Hentikan & Keluar";
+
+/* Sprint 3 — riwayat, prioritas, penjadwalan, template nama */
+"sidebar.history" = "Riwayat";
+"settings.clearHistory" = "Hapus riwayat unduhan";
+"sort.priority" = "Prioritas";
+"detail.priority" = "Prioritas";
+"priority.high" = "Tinggi";
+"priority.normal" = "Normal";
+"priority.low" = "Rendah";
+"settings.scheduleBandwidth" = "Jadwalkan batas kecepatan per jam";
+"settings.window" = "Jendela (jam 0–23)";
+"settings.limit" = "Batas KB/s";
+"settings.windowNote" = "Contoh 23 → 7 berarti malam sampai pagi. Mode lambat selalu menang.";
+"settings.template" = "Template nama file (opsional)";
+"settings.templateNote" = "Placeholder: {filename}, {title}, {site}, {date}, {quality}, {id}. Kosongkan untuk nama asli.";
+"settings.showInlineLog" = "Lihat Log di Aplikasi";
+"settings.hideInlineLog" = "Sembunyikan Log";
+"settings.logEmpty" = "Belum ada log.";
+"err.badTorrentPort" = "Port torrent tidak valid (harus 1–65535).";
+"err.noAppSupport" = "Direktori Application Support tidak ditemukan.";

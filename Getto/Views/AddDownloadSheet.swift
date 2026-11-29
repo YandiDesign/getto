@@ -21,6 +21,13 @@ struct AddDownloadSheet: View {
     @State private var scheduleEnabled = false
     @State private var scheduledDate = Date().addingTimeInterval(3600)
     @State private var speedLimit: Int = 0
+    @State private var checksumText = ""
+    // Playlist
+    @State private var showPlaylist = false
+    @State private var playlistEntries: [MediaInfo] = []
+    @State private var playlistSelected: Set<String> = []
+    @State private var loadingPlaylist = false
+    @State private var playlistError: String?
 
     var body: some View {
         ScrollView {
@@ -135,6 +142,21 @@ struct AddDownloadSheet: View {
                         Toggle(NSLocalizedString("add.embed", value: "Embed", comment: ""), isOn: $mediaOptions.embedSubtitle)
                             .font(.callout)
                     }
+                    Button {
+                        loadPlaylist()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "list.bullet.rectangle")
+                            Text(NSLocalizedString("add.playlist.load", value: "Muat playlist / kanal", comment: ""))
+                        }
+                        .font(.callout)
+                    }
+                    .buttonStyle(.plain)
+                    .noFocusRing()
+                    .disabled(loadingPlaylist)
+                    if let perr = playlistError {
+                        Text(perr).font(.caption).foregroundColor(.red).lineLimit(2)
+                    }
                 }
             }
 
@@ -150,6 +172,7 @@ struct AddDownloadSheet: View {
                     TextField("0", value: $speedLimit, formatter: NumberFormatter())
                         .frame(width: 80)
                 }
+                TextField(NSLocalizedString("add.checksumHint", value: "Checksum (md5:… atau sha256:…)", comment: ""), text: $checksumText)
                 Toggle(NSLocalizedString("schedule.custom", value: "Jadwalkan…", comment: ""), isOn: $scheduleEnabled)
                 if scheduleEnabled {
                     DatePicker(NSLocalizedString("schedule.title", value: "Waktu mulai", comment: ""),
@@ -196,6 +219,13 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
         .onExitCommand { dismiss() }
         // Jangan biarkan pratinjau yt-dlp berjalan setelah sheet ditutup.
         .onDisappear { previewTask?.cancel() }
+        .sheet(isPresented: $showPlaylist) {
+            PlaylistPickerSheet(
+                entries: playlistEntries,
+                selected: $playlistSelected,
+                onAdd: { addPlaylistEntries($0) }
+            )
+        }
     }
 
     private func optionRow<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
@@ -226,7 +256,12 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
             try? await Task.sleep(nanoseconds: 600_000_000)
             guard !Task.isCancelled else { return }
             do {
-                let info = try await MediaEngine.shared.fetchPreview(urlString: first)
+                let proxy = queue.settings.proxyEnabled ? queue.settings.proxyAddress : nil
+                let info = try await MediaEngine.shared.fetchPreview(
+                    urlString: first,
+                    headers: collectedHeaders(),
+                    cookiesFromBrowser: queue.settings.cookiesFromBrowser,
+                    proxy: proxy)
                 await MainActor.run {
                     guard previewURL == first else { return } // hasil usang, abaikan
                     preview = info; loadingPreview = false
@@ -241,8 +276,8 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
         }
     }
 
-    private func add() {
-        // Kumpulkan header Lanjutan: baris "Key: Value" + Cookie + basic auth.
+    /// Header dari bagian Lanjutan (dipakai pratinjau, playlist, dan unduhan).
+    private func collectedHeaders() -> [String: String] {
         var headers: [String: String] = [:]
         for line in customHeaders.components(separatedBy: .newlines) {
             let parts = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
@@ -256,12 +291,75 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
             let cred = Data("\(username):\(password)".utf8).base64EncodedString()
             headers["Authorization"] = "Basic \(cred)"
         }
+        return headers
+    }
+
+    private func loadPlaylist() {
+        guard let first = linkText.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespaces),
+              !first.isEmpty else { return }
+        loadingPlaylist = true
+        playlistError = nil
+        previewTask?.cancel()
+        let url = first
+        let headers = collectedHeaders()
+        let browserCookies = queue.settings.cookiesFromBrowser
+        previewTask = Task {
+            do {
+                let entries = try await MediaEngine.shared.fetchPlaylistEntries(
+                    urlString: url, headers: headers, cookiesFromBrowser: browserCookies)
+                await MainActor.run {
+                    loadingPlaylist = false
+                    if entries.isEmpty {
+                        playlistError = NSLocalizedString("add.playlist.empty", value: "Playlist kosong atau tidak didukung.", comment: "")
+                    } else {
+                        playlistEntries = entries
+                        playlistSelected = Set(entries.map { $0.id })
+                        showPlaylist = true
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    loadingPlaylist = false
+                    playlistError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func addPlaylistEntries(_ entries: [MediaInfo]) {
+        guard !entries.isEmpty else { return }
+        let urls = entries.compactMap { $0.webpageURL }.joined(separator: "\n")
+        let created = queue.addLinks(urls, headers: collectedHeaders())
+        if !checksumText.isEmpty { queue.setChecksum(created, raw: checksumText) }
+        var opts = mediaOptions
+        opts.subtitleLangs = subtitleLangs
+            .components(separatedBy: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+        queue.applyMediaOptions(ids: created.map { $0.id }, options: opts)
+        if scheduleEnabled { queue.schedule(created, at: scheduledDate) }
+        if speedLimit > 0 { queue.setSpeedLimit(created, kbps: speedLimit) }
+        for info in entries {
+            guard let match = created.first(where: {
+                $0.urlString == info.webpageURL || $0.urlString == info.webpageURL?.replacingOccurrences(of: "https://", with: "http://")
+            }) else { continue }
+            let ext = opts.audioOnly ? opts.audioFormat.rawValue : opts.container.rawValue
+            queue.applyMediaTitle(id: match.id, title: info.title, ext: ext,
+                                  videoID: info.videoId, quality: opts.quality.rawValue)
+        }
+        playlistEntries = []
+        dismiss()
+    }
+
+    private func add() {
+        let headers = collectedHeaders()
         var perItemOptions = mediaOptions
         perItemOptions.subtitleLangs = subtitleLangs
             .components(separatedBy: ",")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
             .filter { !$0.isEmpty }
         let created = queue.addLinks(linkText, headers: headers)
+        if !checksumText.isEmpty { queue.setChecksum(created, raw: checksumText) }
         // Opsi ini hanya untuk unduhan kali ini — default global tidak diubah.
         if isVideoLink {
             queue.applyMediaOptions(ids: created.map { $0.id }, options: perItemOptions)
@@ -275,7 +373,8 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
         // Ganti nama placeholder ("watch.mp4") dengan judul asli pratinjau — hanya untuk item baru.
         if let info = preview, let first = created.first(where: { $0.status == .queued }) {
             let ext = perItemOptions.audioOnly ? perItemOptions.audioFormat.rawValue : perItemOptions.container.rawValue
-            queue.applyMediaTitle(id: first.id, title: info.title, ext: ext)
+            queue.applyMediaTitle(id: first.id, title: info.title, ext: ext,
+                                  videoID: info.videoId, quality: perItemOptions.quality.rawValue)
         }
         dismiss()
     }
@@ -284,18 +383,28 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
 struct TorrentFilePickerSheet: View {
     @Environment(\.dismiss) var dismiss
     let files: [TorrentFileEntry]
+    var title: String = ""
     @State private var selected: Set<Int>
     var onDone: ([Int]) -> Void
+    var onCancel: () -> Void = {}
 
-    init(files: [TorrentFileEntry], onDone: @escaping ([Int]) -> Void) {
+    init(files: [TorrentFileEntry], title: String = "",
+         onDone: @escaping ([Int]) -> Void,
+         onCancel: @escaping () -> Void = {}) {
         self.files = files
+        self.title = title
         _selected = State(initialValue: Set(files.filter { $0.selected }.map { $0.index }))
         self.onDone = onDone
+        self.onCancel = onCancel
     }
 
     var body: some View {
         VStack {
-            Text(NSLocalizedString("torrent.pickTitle", value: "Pilih file dalam torrent", comment: "")).font(.headline)
+            Text(title.isEmpty
+                 ? NSLocalizedString("torrent.pickTitle", value: "Pilih file dalam torrent", comment: "")
+                 : title).font(.headline)
+            Text(NSLocalizedString("torrent.pickHint", value: "Centang berkas yang ingin diunduh.", comment: ""))
+                .font(.caption).foregroundColor(.secondary)
             List(files) { f in
                 HStack {
                     Toggle("", isOn: Binding(
@@ -309,17 +418,82 @@ struct TorrentFilePickerSheet: View {
             }
             .frame(minHeight: 200)
             HStack {
+                Text(String(format: NSLocalizedString("torrent.pickCount", value: "%d dari %d berkas", comment: ""),
+                            selected.count, files.count))
+                    .font(.caption).foregroundColor(.secondary)
                 Spacer()
-                Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismiss() }
-                    .noFocusRing()
-                Button(NSLocalizedString("common.download", value: "Unduh", comment: "")) { onDone(Array(selected).sorted()); dismiss() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(selected.isEmpty)
-                    .noFocusRing()
+                Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) {
+                    onCancel(); dismiss()
+                }
+                .noFocusRing()
+                Button(NSLocalizedString("common.download", value: "Unduh", comment: "")) {
+                    onDone(Array(selected).sorted()); dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(selected.isEmpty)
+                .noFocusRing()
             }
         }
         .padding()
         .frame(minWidth: 480, minHeight: 340)
+        .onExitCommand { onCancel(); dismiss() }
+    }
+}
+
+/// Daftar entri playlist/kanal dari yt-dlp (maks 200, lihat MediaEngine).
+struct PlaylistPickerSheet: View {
+    @Environment(\.dismiss) var dismiss
+    let entries: [MediaInfo]
+    @Binding var selected: Set<String>
+    var onAdd: ([MediaInfo]) -> Void
+
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Text(String(format: NSLocalizedString("add.playlist.title", value: "Playlist — %d video", comment: ""), entries.count))
+                    .font(.headline)
+                Spacer()
+                Button(NSLocalizedString("select.all", value: "Pilih Semua", comment: "")) {
+                    if selected.count == entries.count { selected.removeAll() }
+                    else { selected = Set(entries.map { $0.id }) }
+                }
+                .font(.caption).noFocusRing()
+            }
+            List(entries) { info in
+                HStack(spacing: 10) {
+                    Image(systemName: selected.contains(info.id) ? "checkmark.circle.fill" : "circle")
+                        .foregroundColor(selected.contains(info.id) ? Color.accentColor : .secondary)
+                        .onTapGesture {
+                            if selected.contains(info.id) { selected.remove(info.id) }
+                            else { selected.insert(info.id) }
+                        }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(info.title).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
+                        HStack(spacing: 8) {
+                            Text(info.channel ?? info.extractor ?? "").font(.caption).foregroundColor(.secondary)
+                            Text(info.durationString).font(.caption).foregroundColor(.secondary)
+                        }
+                    }
+                }
+            }
+            .frame(minHeight: 260)
+            HStack {
+                Text(String(format: NSLocalizedString("select.count", value: "%d dipilih", comment: ""), selected.count))
+                    .font(.caption).foregroundColor(.secondary)
+                Spacer()
+                Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismiss() }
+                    .noFocusRing()
+                Button(NSLocalizedString("common.download", value: "Unduh", comment: "")) {
+                    onAdd(entries.filter { selected.contains($0.id) })
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(selected.isEmpty)
+                .noFocusRing()
+            }
+        }
+        .padding()
+        .frame(minWidth: 520, minHeight: 380)
         .onExitCommand { dismiss() }
     }
 }

@@ -2,11 +2,21 @@ import AppKit
 import Foundation
 import Combine
 
+/// Jalankan blok di actor yang sama tanpa melintasi batas async. Dipakai
+/// di dalam class @MainActor supaya `inout` akses ke `items` tidak melewati
+/// suspend point (Swift 5.8 menolaknya lewat `MainActor.run`).
+@inline(__always)
+private func mainRun<T>(_ body: () -> T) -> T { body() }
+
 /// Antrean unduhan: batas konkurensi, persistensi, polling status aria2.
+/// Status UI (`items`, `history`, `@Published`) diisolasi ke main actor.
+@MainActor
 final class QueueManager: ObservableObject {
     static let shared = QueueManager()
 
     @Published private(set) var items: [DownloadItem] = []
+    /// Arsip unduhan selesai — tidak ikut diproses antrean.
+    @Published private(set) var history: [DownloadItem] = []
     @Published var speedHistory: [Double] = []
     /// Slow mode: batasi semua unduhan ke 1 KB/s (pause semu).
     @Published var slowMode: Bool = false {
@@ -17,7 +27,8 @@ final class QueueManager: ObservableObject {
     }
     @Published var settings: AppSettings = .default {
         didSet {
-            PersistenceStore.shared.saveSettings(settings)
+            self.store.saveSettings(settings)
+            if aria2.isRunning { applyBandwidthLimit() }
             // Tepi toggle shutdown: nyalakan → evaluasi langsung (mis. semua sudah
             // selesai); matikan → batalkan jadwal tertunda.
             if !oldValue.shutdownWhenDone && settings.shutdownWhenDone {
@@ -29,15 +40,26 @@ final class QueueManager: ObservableObject {
         }
     }
 
+    enum EngineHealth: String { case unknown, starting, running, failed }
+
+    @Published var engineHealth: EngineHealth = .unknown
+    @Published var engineError: String?
+    private var engineRetryTask: Task<Void, Never>?
+    private var engineRetryAttempts = 0
+
     let aria2 = Aria2Engine()
     private var pollTimer: Timer?
     private var lastProgressSave = Date.distantPast
     private var runningCount: Int { items.filter { $0.status == .downloading }.count }
 
-    private init() {
-        settings = PersistenceStore.shared.loadSettings()
+    private let store: any PersistenceStoring
+
+    private init(store: any PersistenceStoring = PersistenceStore.shared) {
+        self.store = store
+        settings = store.loadSettings()
         slowMode = settings.slowMode
-        items = PersistenceStore.shared.loadQueue()
+        items = self.store.loadQueue()
+        history = self.store.loadHistory()
         // Sinkronisasi sekali saat launch (toggle UI memakai LoginItemManager).
         if LoginItemManager.isEnabled != settings.launchAtLogin {
             LoginItemManager.setEnabled(settings.launchAtLogin)
@@ -54,14 +76,91 @@ final class QueueManager: ObservableObject {
     func start() async {
         // Server lokal untuk ekstensi: jalan terlepas dari status aria2.
         LocalHTTPServer.shared.start()
+        engineHealth = .starting
+        engineError = nil
         do {
             try await aria2.ensureRunning(settings: settings)
+            engineHealth = .running
+            engineRetryAttempts = 0
+            engineRetryTask?.cancel()
+            engineRetryTask = nil
             if slowMode { try? await aria2.setGlobalSpeedLimit(kbps: 1) }
             // Lanjutkan otomatis item yang masih queued (maks konkurensi)
-            await MainActor.run { self.launchNextIfNeeded() }
+            mainRun { self.launchNextIfNeeded() }
             startPolling()
+            startBandwidthScheduler()
         } catch {
             Logger.log("aria2 start gagal: \(error)")
+            engineHealth = .failed
+            engineError = NSLocalizedString("engine.unavailable", value: "Mesin unduh tidak dapat dijalankan. Periksa instalasi Getto lalu coba lagi.", comment: "")
+            NotificationService.shared.notifyFailed(fileName: "Getto", reason: engineError ?? "")
+            scheduleEngineRetry()
+        }
+    }
+
+    /// Backoff eksponensial saat mesin gagal start (1, 2, 4, 8 detik…).
+    private func scheduleEngineRetry() {
+        engineRetryTask?.cancel()
+        guard engineRetryAttempts < settings.maxEngineRetryAttempts else { return }
+        let attempt = engineRetryAttempts
+        engineRetryAttempts += 1
+        engineRetryTask = Task { @MainActor in
+            let delay = UInt64(pow(2.0, Double(attempt))) * 1_000_000_000
+            try? await Task.sleep(nanoseconds: delay)
+            guard !Task.isCancelled else { return }
+            await self.start()
+        }
+    }
+
+    /// Tombol "Coba lagi" di banner error.
+    func retryEngineNow() {
+        engineRetryTask?.cancel()
+        engineRetryTask = nil
+        engineRetryAttempts = 0
+        Task { await start() }
+    }
+
+    // MARK: - Bandwidth scheduler
+
+    /// Murni: apakah jam `now` berada dalam jendela [start, end).
+    /// Rentang lintas tengah malam didukung (mis. 23 → 7).
+    nonisolated static func isWithinBandwidthWindow(now: Date = Date(), start: Int, end: Int) -> Bool {
+        let hour = Calendar.current.component(.hour, from: now)
+        let s = ((start % 24) + 24) % 24
+        let e = ((end % 24) + 24) % 24
+        if s == e { return true }
+        if s < e { return hour >= s && hour < e }
+        return hour >= s || hour < e
+    }
+
+    private var bandwidthTimer: Timer?
+
+    private func startBandwidthScheduler() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.bandwidthTimer?.invalidate()
+            self.bandwidthTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
+                Task { @MainActor in self.applyBandwidthLimit() }
+            }
+            self.applyBandwidthLimit()
+        }
+    }
+
+    /// Terapkan batas sesuai jendela waktu. Mode lambat selalu menang (1 KB/s).
+    private func applyBandwidthLimit() {
+        guard aria2.isRunning else { return }
+        let kbps: Int
+        if slowMode {
+            kbps = 1
+        } else if settings.bandwidthScheduleEnabled,
+                  Self.isWithinBandwidthWindow(start: settings.bandwidthStartHour,
+                                               end: settings.bandwidthEndHour) {
+            kbps = settings.scheduledSpeedLimitKBps
+        } else {
+            kbps = settings.globalSpeedLimitKBps
+        }
+        Task {
+            try? await self.aria2.setGlobalSpeedLimit(kbps: kbps)
         }
     }
 
@@ -108,10 +207,13 @@ final class QueueManager: ObservableObject {
 
     func stop() {
         pollTimer?.invalidate()
+        pollTimer = nil
+        bandwidthTimer?.invalidate()
+        bandwidthTimer = nil
         aria2.shutdown()
         LocalHTTPServer.shared.stop()
         EngineProcessManager.shared.terminateAll()
-        PersistenceStore.shared.saveQueue(items)
+        self.store.saveQueue(items)
     }
 
     // MARK: - Tambah unduhan
@@ -120,7 +222,7 @@ final class QueueManager: ObservableObject {
     /// ekstensi). Mencegah request/header injection: `Authorization`, `Host`,
     /// `Content-Length`, dan karakter CR/LF ditolak. Auth dari Pengaturan
     /// ditambahkan terpisah di `effectiveHeaders(for:)`.
-    static func sanitizedHeaders(_ input: [String: String]) -> [String: String] {
+    nonisolated static func sanitizedHeaders(_ input: [String: String]) -> [String: String] {
         let exact: Set<String> = [
             "user-agent", "accept", "accept-language", "accept-encoding",
             "referer", "cookie", "origin", "range", "content-type"
@@ -149,7 +251,7 @@ final class QueueManager: ObservableObject {
 
     /// Bangun header HTTP dari parameter scheme getto://add
     /// (cookies, referer, dan profil browser asli dari ekstensi).
-    static func headersFromScheme(_ comps: URLComponents) -> [String: String] {
+    nonisolated static func headersFromScheme(_ comps: URLComponents) -> [String: String] {
         var headers: [String: String] = [:]
         let items = comps.queryItems ?? []
         if let c = items.first(where: { $0.name == "cookies" })?.value?
@@ -207,8 +309,33 @@ final class QueueManager: ObservableObject {
             }
         }
         save()
+        // Torrent butuh pemilihan file dulu (file .torrent/magnet dari link).
+        for item in created where item.kind == .torrent && item.status == .paused {
+            prepareTorrentSelection(item)
+        }
         launchNextIfNeeded()
         return created
+    }
+
+    /// Render template nama file. Placeholder: {filename}, {title}, {site},
+    /// {date}, {quality}, {id}. Kembalikan nil bila template kosong.
+    nonisolated static func renderedFileName(template: String, base: String, urlString: String,
+                                 title: String? = nil, videoID: String? = nil,
+                                 quality: String? = nil) -> String? {
+        let t = template.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return nil }
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd"
+        let probe = DownloadItem(urlString: urlString, fileName: base, destinationPath: "")
+        let host = probe.websiteHost
+        var out = t
+        out = out.replacingOccurrences(of: "{filename}", with: base)
+        out = out.replacingOccurrences(of: "{title}", with: title ?? base)
+        out = out.replacingOccurrences(of: "{site}", with: host == "—" ? "download" : host)
+        out = out.replacingOccurrences(of: "{date}", with: fmt.string(from: Date()))
+        out = out.replacingOccurrences(of: "{quality}", with: quality ?? "")
+        out = out.replacingOccurrences(of: "{id}", with: videoID ?? "")
+        return DownloadItem.sanitizedFileName(out)
     }
 
     private func resolvedDestination(fileName: String) -> (dir: String, finalName: String) {
@@ -247,7 +374,7 @@ final class QueueManager: ObservableObject {
         let itemHeaders = headers
         probeTasks[itemId] = Task { () -> ProbeInfo in
             let info = await self.probeHEADInfo(urlString: url, headers: itemHeaders)
-            await MainActor.run {
+            mainRun {
                 // Update UI saja (rename hanya selagi queued/belum jalan).
                 if let idx = self.items.firstIndex(where: { $0.id == itemId }),
                    self.items[idx].status == .queued {
@@ -269,9 +396,13 @@ final class QueueManager: ObservableObject {
     }
 
     /// Ganti nama placeholder media dengan judul asli dari pratinjau yt-dlp.
-    func applyMediaTitle(id: UUID, title: String, ext: String) {
+    func applyMediaTitle(id: UUID, title: String, ext: String,
+                         videoID: String? = nil, quality: String? = nil) {
         guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
-        var name = DownloadItem.sanitizedFileName(title)
+        var name = Self.renderedFileName(
+            template: settings.filenameTemplate, base: title,
+            urlString: items[idx].urlString, title: title,
+            videoID: videoID, quality: quality) ?? DownloadItem.sanitizedFileName(title)
         if (name as NSString).pathExtension.lowercased() != ext.lowercased() {
             name += "." + ext.lowercased()
         }
@@ -293,10 +424,21 @@ final class QueueManager: ObservableObject {
         let name = DownloadItem.sanitizedFileName("magnet-\(String(uri.suffix(12)))")
         let (dir, final) = resolvedDestination(fileName: name)
         var item = DownloadItem(urlString: uri, fileName: final, destinationPath: (dir as NSString).appendingPathComponent(final), kind: .torrent)
-        item.status = .queued
+        item.status = .paused
         items.insert(item, at: 0)
         return item
     }
+
+    /// State sheet pemilih file torrent. `id` = id item yang sedang disiapkan.
+    struct TorrentSelectionState: Identifiable {
+        let id: UUID
+        let gid: String
+        let files: [TorrentFileEntry]
+        let itemName: String
+    }
+
+    @Published var torrentSelection: TorrentSelectionState?
+    private var torrentPrepareTasks: [UUID: Task<Void, Never>] = [:]
 
     func addTorrentFile(_ fileURL: URL, selectedIndexes: [Int]? = nil) {
         cancelPendingShutdown()
@@ -304,15 +446,126 @@ final class QueueManager: ObservableObject {
         let (dir, final) = resolvedDestination(fileName: name)
         var item = DownloadItem(urlString: fileURL.absoluteString, fileName: final,
                                 destinationPath: (dir as NSString).appendingPathComponent(final), kind: .torrent)
-        item.status = .queued
+        // Jeda sampai pemilihan file selesai — jangan langsung masuk antrean.
+        item.status = .paused
         items.insert(item, at: 0)
-        // Pilihan file disimpan di field bertipe, bukan di phaseDescription.
         if let idx = selectedIndexes {
             item.selectedTorrentFileIndexes = idx
             if let i = items.firstIndex(where: { $0.id == item.id }) { items[i] = item }
         }
         save()
+        prepareTorrentSelection(item)
+    }
+
+    /// Tambah torrent ke aria2 dalam keadaan jeda, ambil daftar file, lalu
+    /// minta pengguna memilih. Magnet menunggu metadata (maks 15 dtk).
+    func prepareTorrentSelection(_ item: DownloadItem) {
+        let itemID = item.id
+        torrentPrepareTasks[itemID]?.cancel()
+        torrentPrepareTasks[itemID] = Task { @MainActor in
+            defer { self.torrentPrepareTasks.removeValue(forKey: itemID) }
+            do {
+                try await self.aria2.ensureRunning(settings: self.settings)
+                let dir = (item.destinationPath as NSString).deletingLastPathComponent
+                let limit = self.settings.torrentDownloadLimitKBps
+                let isMagnet = item.urlString.lowercased().hasPrefix("magnet:")
+                let gid: String
+                if isMagnet {
+                    gid = try await self.aria2.addTorrent(
+                        source: .magnet(item.urlString), destinationDirectory: dir,
+                        downloadLimitKBps: limit)
+                } else if let fileURL = URL(string: item.urlString), fileURL.isFileURL {
+                    gid = try await self.aria2.addTorrent(
+                        source: .torrentFile(fileURL), destinationDirectory: dir,
+                        paused: true, downloadLimitKBps: limit)
+                } else if let remote = URL(string: item.urlString),
+                          ["http", "https", "ftp"].contains(remote.scheme?.lowercased() ?? "") {
+                    var request = URLRequest(url: remote)
+                    request.timeoutInterval = 20
+                    let (tmp, _) = try await URLSession.shared.download(for: request)
+                    gid = try await self.aria2.addTorrent(
+                        source: .torrentFile(tmp), destinationDirectory: dir,
+                        paused: true, downloadLimitKBps: limit)
+                } else {
+                    throw EngineError.invalidURL
+                }
+                guard !Task.isCancelled else {
+                    try? await self.aria2.cancel(engineId: gid)
+                    return
+                }
+                var files: [TorrentFileEntry] = []
+                if isMagnet {
+                    for _ in 0..<30 {
+                        files = (try? await self.aria2.torrentFiles(engineId: gid)) ?? []
+                        if !files.isEmpty { break }
+                        try await Task.sleep(nanoseconds: 500_000_000)
+                    }
+                    if !files.isEmpty { try? await self.aria2.pause(engineId: gid) }
+                } else {
+                    files = try await self.aria2.torrentFiles(engineId: gid)
+                }
+                guard !Task.isCancelled else {
+                    try? await self.aria2.cancel(engineId: gid)
+                    return
+                }
+                if files.count <= 1 {
+                    // Satu file (atau metadata belum terbaca): langsung jalan.
+                    self.finishTorrentSelection(itemID: itemID, gid: gid,
+                                                indexes: files.map(\.index))
+                } else {
+                    guard let i = self.items.firstIndex(where: { $0.id == itemID }) else { return }
+                    self.items[i].engineId = gid
+                    self.save()
+                    self.torrentSelection = TorrentSelectionState(
+                        id: itemID, gid: gid, files: files, itemName: self.items[i].fileName)
+                }
+            } catch {
+                mainRun {
+                    guard let i = self.items.firstIndex(where: { $0.id == itemID }) else { return }
+                    self.items[i].status = .failed
+                    self.items[i].errorMessage = friendlyErrorMessage(error.localizedDescription)
+                    self.save()
+                }
+            }
+        }
+    }
+
+    /// Terapkan pilihan file lalu lanjutkan unduhan torrent.
+    func confirmTorrentSelection(indexes: [Int]) {
+        guard let state = torrentSelection else { return }
+        torrentSelection = nil
+        torrentPrepareTasks[state.id]?.cancel()
+        finishTorrentSelection(itemID: state.id, gid: state.gid, indexes: indexes)
+    }
+
+    /// Batalkan pemilihan: buang item dan bersihkan gid dari aria2.
+    func cancelTorrentSelection() {
+        guard let state = torrentSelection else { return }
+        torrentSelection = nil
+        torrentPrepareTasks[state.id]?.cancel()
+        if let i = items.firstIndex(where: { $0.id == state.id }) {
+            items.remove(at: i)
+            save()
+        }
+        let gid = state.gid
+        Task { try? await self.aria2.cancel(engineId: gid) }
         launchNextIfNeeded()
+    }
+
+    private func finishTorrentSelection(itemID: UUID, gid: String, indexes: [Int]) {
+        guard let i = items.firstIndex(where: { $0.id == itemID }) else { return }
+        items[i].engineId = gid
+        if !indexes.isEmpty { items[i].selectedTorrentFileIndexes = indexes }
+        items[i].status = .downloading
+        items[i].errorMessage = nil
+        save()
+        let selected = indexes
+        Task {
+            if !selected.isEmpty {
+                try? await self.aria2.setSelectedFiles(engineId: gid, indexes: selected)
+            }
+            try? await self.aria2.resume(engineId: gid)
+        }
     }
 
     /// Hasil probe metadata (nama server + ukuran). Satu flight per item.
@@ -324,7 +577,7 @@ final class QueueManager: ObservableObject {
 
     /// Parse Content-Disposition → nama file (dukung RFC 5987 filename*).
     /// Murni (bisa diuji).
-    static func filenameFromContentDisposition(_ cd: String) -> String? {
+    nonisolated static func filenameFromContentDisposition(_ cd: String) -> String? {
         // filename*=UTF-8''nama%20file.mp4
         if let star = cd.range(of: "filename*=") {
             var v = String(cd[star.upperBound...]).trimmingCharacters(in: .whitespaces)
@@ -412,7 +665,10 @@ final class QueueManager: ObservableObject {
         guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
         var changed = false
         if allowRename, let name = info.fileName, !name.isEmpty, items[idx].fileName != name {
-            let (dir, final) = resolvedDestination(fileName: name)
+            let templated = Self.renderedFileName(
+                template: settings.filenameTemplate, base: name,
+                urlString: items[idx].urlString) ?? name
+            let (dir, final) = resolvedDestination(fileName: templated)
             items[idx].fileName = final
             items[idx].destinationPath = (dir as NSString).appendingPathComponent(final)
             changed = true
@@ -439,6 +695,40 @@ final class QueueManager: ObservableObject {
     private var cfProbed: Set<UUID> = []
     /// Cegah poll bertumpukan (timer 0,5 dtk vs request RPC yang lebih lama).
     private var isPolling = false
+    /// Retry otomatis untuk kegagalan jaringan/sementara per item.
+    private var retryAttempts: [UUID: Int] = [:]
+    private var retryTasks: [UUID: Task<Void, Never>] = [:]
+
+    /// Hanya gagal sementara yang di-retry otomatis — 404/403/format tidak didukung
+    /// tidak akan diulang terus-menerus.
+    nonisolated static func isRetryableError(_ message: String) -> Bool {
+        let m = message.lowercased()
+        let permanent = ["404", "403", "401", "private video", "login required",
+                         "unsupported url", "no video formats", "not found"]
+        if permanent.contains(where: { m.contains($0) }) { return false }
+        let temporary = ["timed out", "timeout", "network", "jaringan", "connection",
+                         "rpc", "aria2", "temporary", "503", "502", "500", "429",
+                         "reset by peer", "host unreachable"]
+        return temporary.contains { m.contains($0) }
+    }
+
+    private func scheduleRetry(for id: UUID, error: String) {
+        guard Self.isRetryableError(error) else { return }
+        let attempt = (retryAttempts[id] ?? 0) + 1
+        guard attempt <= settings.maxRetryAttempts else {
+            retryAttempts.removeValue(forKey: id)
+            return
+        }
+        retryAttempts[id] = attempt
+        retryTasks[id]?.cancel()
+        retryTasks[id] = Task { @MainActor in
+            let delay = UInt64(attempt * 2) * 1_000_000_000
+            try? await Task.sleep(nanoseconds: delay)
+            guard !Task.isCancelled else { return }
+            self.retryTasks.removeValue(forKey: id)
+            self.requeue(id)
+        }
+    }
 
     func pause(_ item: DownloadItem) {
         guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
@@ -468,6 +758,9 @@ final class QueueManager: ObservableObject {
 
     func resume(_ item: DownloadItem) {
         guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
+        retryTasks[item.id]?.cancel()
+        retryTasks[item.id] = nil
+        retryAttempts[item.id] = nil
         // aria2 yang masih punya gid hidup: lanjutkan langsung tanpa antre ulang.
         if !items[idx].isMedia, let gid = items[idx].engineId,
            items[idx].status == .paused || items[idx].status == .failed {
@@ -478,7 +771,7 @@ final class QueueManager: ObservableObject {
                 do { try await self.aria2.resume(engineId: gid) }
                 catch {
                     Logger.log("resume \(gid): \(error)")
-                    await MainActor.run { self.requeue(item.id) }
+                    mainRun { self.requeue(item.id) }
                 }
             }
             return
@@ -490,6 +783,7 @@ final class QueueManager: ObservableObject {
     private func requeue(_ id: UUID) {
         guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
         cancelPendingShutdown()
+        retryTasks[id] = nil
         items[idx].status = .queued
         items[idx].errorMessage = nil
         save()
@@ -512,6 +806,9 @@ final class QueueManager: ObservableObject {
         for target in targets {
             guard let idx = items.firstIndex(where: { $0.id == target.id }) else { continue }
             probeTasks.removeValue(forKey: items[idx].id)
+            retryTasks[items[idx].id]?.cancel()
+            retryTasks.removeValue(forKey: items[idx].id)
+            retryAttempts.removeValue(forKey: items[idx].id)
             // Hentikan juga proses media yang masih hidup (sebelumnya bocor).
             mediaTasks[items[idx].id]?.cancel()
             mediaTasks.removeValue(forKey: items[idx].id)
@@ -522,6 +819,11 @@ final class QueueManager: ObservableObject {
             }
             if let gid = items[idx].engineId { gidsToCancel.append(gid) }
             if deleteFiles { pathsToDelete.append(items[idx].destinationPath) }
+            let removedID = items[idx].id
+            KeychainStore.deleteItemHeaders(for: removedID)
+            let historyCount = history.count
+            history.removeAll { $0.id == removedID }
+            if history.count != historyCount { self.store.saveHistory(history) }
             items.remove(at: idx)
         }
         save()
@@ -537,6 +839,73 @@ final class QueueManager: ObservableObject {
                     for path in paths { self.deleteFromDisk(path) }
                 }
             }
+        }
+    }
+
+    /// Aksi pasca unduhan: rapikan ke folder kategori, ekstrak arsip, buka file.
+    /// Mengembalikan path akhir (bisa berubah bila dipindah).
+    private func postProcess(_ file: URL, itemID: UUID) -> URL {
+        var final = file
+        if settings.organizeByCategory {
+            let probe = DownloadItem(urlString: "", fileName: file.lastPathComponent,
+                                     destinationPath: file.path)
+            let folderName: String?
+            switch probe.fileCategory {
+            case .documents: folderName = "Documents"
+            case .archives: folderName = "Archives"
+            case .images: folderName = "Images"
+            case .music: folderName = "Music"
+            case .videos: folderName = "Movies"
+            case .apps: folderName = "Applications"
+            default: folderName = nil
+            }
+            if let folderName {
+                let fm = FileManager.default
+                let targetDir = (settings.downloadDirectory as NSString).appendingPathComponent(folderName)
+                try? fm.createDirectory(atPath: targetDir, withIntermediateDirectories: true)
+                var target = (targetDir as NSString).appendingPathComponent(file.lastPathComponent)
+                var n = 1
+                while fm.fileExists(atPath: target) {
+                    let base = (file.deletingPathExtension().lastPathComponent)
+                    let ext = file.pathExtension
+                    target = (targetDir as NSString).appendingPathComponent(
+                        ext.isEmpty ? "\(base) (\(n))" : "\(base) (\(n)).\(ext)")
+                    n += 1
+                }
+                do {
+                    try fm.moveItem(at: final, to: URL(fileURLWithPath: target))
+                    final = URL(fileURLWithPath: target)
+                } catch {
+                    Logger.log("organize gagal: \(error)")
+                }
+            }
+        }
+        if settings.autoUnarchiveCompleted {
+            extractArchive(final)
+        }
+        if settings.autoOpenCompleted {
+            DispatchQueue.main.async { NSWorkspace.shared.open(final) }
+        }
+        if let idx = items.firstIndex(where: { $0.id == itemID }) {
+            items[idx].destinationPath = final.path
+            items[idx].fileName = final.lastPathComponent
+        }
+        return final
+    }
+
+    private func extractArchive(_ file: URL) {
+        let ext = file.pathExtension.lowercased()
+        guard ["zip", "tar", "gz", "bz2", "xz"].contains(ext) else { return }
+        let executable = ext == "zip" ? "/usr/bin/unzip" : "/usr/bin/tar"
+        let arguments = ext == "zip"
+            ? [file.path, "-d", file.deletingLastPathComponent().path]
+            : ["-xf", file.path, "-C", file.deletingLastPathComponent().path]
+        Task.detached {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: executable)
+            proc.arguments = arguments
+            try? proc.run()
+            proc.waitUntilExit()
         }
     }
 
@@ -576,12 +945,39 @@ final class QueueManager: ObservableObject {
         }
         let maxC = max(1, settings.maxConcurrentDownloads)
         while runningCount < maxC {
+            // Prioritas lebih dulu, lalu yang paling lama menunggu.
             // Item terjadwal baru dipilih setelah waktunya tiba.
-            guard let idx = items.firstIndex(where: {
-                $0.status == .queued && ($0.startAt == nil || $0.startAt! <= Date())
+            let candidates = items.indices.filter {
+                items[$0].status == .queued &&
+                (items[$0].startAt == nil || items[$0].startAt! <= Date())
+            }
+            guard let idx = candidates.min(by: {
+                let a = items[$0], b = items[$1]
+                if a.priority != b.priority { return a.priority < b.priority }
+                return a.createdAt < b.createdAt
             }) else { break }
             launch(items[idx])
         }
+    }
+
+    /// Ubah prioritas antrean (0 tinggi, 1 normal, 2 rendah).
+    func setPriority(_ targets: [DownloadItem], priority: Int) {
+        let ids = Set(targets.map { $0.id })
+        let value = max(0, min(2, priority))
+        for i in items.indices where ids.contains(items[i].id) { items[i].priority = value }
+        save()
+        launchNextIfNeeded()
+    }
+
+    /// Pindahkan item ke sebelum item lain (drag-reorder).
+    func move(_ item: DownloadItem, before target: DownloadItem) {
+        guard let from = items.firstIndex(where: { $0.id == item.id }),
+              let targetIndex = items.firstIndex(where: { $0.id == target.id }),
+              from != targetIndex else { return }
+        let moved = items.remove(at: from)
+        let destination = items.firstIndex(where: { $0.id == target.id }) ?? items.count
+        items.insert(moved, at: destination == items.count ? items.count : destination)
+        save()
     }
 
     /// Jadwalkan mulai unduhan (nil = mulai segera).
@@ -614,6 +1010,19 @@ final class QueueManager: ObservableObject {
         Task {
             for gid in gids { try? await self.aria2.setSpeedLimit(engineId: gid, kbps: limit) }
         }
+    }
+
+    /// Checksum yang diharapkan untuk item baru (kosong/invalid = tidak diverifikasi).
+    func setChecksum(_ targets: [DownloadItem], raw: String) {
+        let value = ExpectedChecksum.parse(raw)?.hex
+        let format = ExpectedChecksum.parse(raw)?.algorithm
+        guard let value, let format else { return }
+        let normalized = "\(format.rawValue):\(value)"
+        let ids = Set(targets.map { $0.id })
+        for i in items.indices where ids.contains(items[i].id) {
+            items[i].expectedChecksum = normalized
+        }
+        save()
     }
 
     /// Opsi media spesifik untuk item yang baru dibuat (tidak mengubah default).
@@ -650,7 +1059,7 @@ final class QueueManager: ObservableObject {
                     friendly = NSLocalizedString("err.cloudflare", value: "Situs memverifikasi browser (Cloudflare). Buka link di browser sampai verifikasi selesai, lalu BATAL unduhan di browser (cookie tetap tersimpan) dan kirim ulang dari sini — cookie & User-Agent terbaru ikut terbawa.", comment: "")
                 }
                 let finalMessage = friendly
-                await MainActor.run {
+                mainRun {
                     guard let j = self.items.firstIndex(where: { $0.id == item.id }) else { return }
                     // Task lama yang sudah digantikan relaunch (restart slow mode /
                     // pause-resume cepat): abaikan agar tidak menimpa status baru.
@@ -665,6 +1074,7 @@ final class QueueManager: ObservableObject {
                     self.items[j].status = .failed
                     self.items[j].errorMessage = finalMessage
                     NotificationService.shared.notifyFailed(fileName: self.items[j].fileName, reason: self.items[j].errorMessage ?? "")
+                    self.scheduleRetry(for: item.id, error: finalMessage)
                     self.save()
                     self.launchNextIfNeeded()
                 }
@@ -701,23 +1111,28 @@ final class QueueManager: ObservableObject {
         // nama/ukuran final agar `out` aria2 tepat (mis. nama asli GDrive).
         if let probe = probeTasks[item.id] {
             let info = await probe.value
-            _ = await MainActor.run {
+            mainRun {
                 self.applyProbeInfo(info, to: item.id, allowRename: true)
                 self.probeTasks.removeValue(forKey: item.id)
             }
         }
-        guard let fresh = await MainActor.run(body: { self.items.first(where: { $0.id == item.id }) }) else {
-            await MainActor.run { self.probeTasks.removeValue(forKey: item.id) }
+        guard let fresh = mainRun({ self.items.first(where: { $0.id == item.id }) }) else {
+            mainRun { self.probeTasks.removeValue(forKey: item.id) }
             return
+        }
+        let dir = (fresh.destinationPath as NSString).deletingLastPathComponent
+        if !hasEnoughDiskSpace(available: availableDiskSpace(atPath: dir), required: fresh.totalBytes) {
+            throw EngineError.userFriendly(NSLocalizedString("err.diskfull", value: "Disk penuh. Bebaskan ruang lalu coba lagi.", comment: ""))
         }
         let gid = try await aria2.add(
             urlString: fresh.urlString,
             fileName: (fresh.destinationPath as NSString).lastPathComponent,
-            destinationDirectory: (fresh.destinationPath as NSString).deletingLastPathComponent,
+            destinationDirectory: dir,
             segments: settings.segmentsPerDownload,
-            headers: effectiveHeaders(for: fresh)
+            headers: effectiveHeaders(for: fresh),
+            checksum: ExpectedChecksum.parse(fresh.expectedChecksum)
         )
-        await MainActor.run {
+        mainRun {
             if let idx = self.items.firstIndex(where: { $0.id == item.id }) {
                 self.items[idx].engineId = gid
                 self.save()
@@ -732,14 +1147,15 @@ final class QueueManager: ObservableObject {
         try await aria2.ensureRunning(settings: settings)
         let selected = item.selectedTorrentFileIndexes
         let gid: String
+        let dlLimit = settings.torrentDownloadLimitKBps
         if item.urlString.lowercased().hasPrefix("magnet:") {
             gid = try await aria2.addTorrent(source: .magnet(item.urlString),
                                             destinationDirectory: (item.destinationPath as NSString).deletingLastPathComponent,
-                                            selectedIndexes: selected)
+                                            selectedIndexes: selected, downloadLimitKBps: dlLimit)
         } else if let fileURL = URL(string: item.urlString), fileURL.isFileURL {
             gid = try await aria2.addTorrent(source: .torrentFile(fileURL),
                                             destinationDirectory: (item.destinationPath as NSString).deletingLastPathComponent,
-                                            selectedIndexes: selected)
+                                            selectedIndexes: selected, downloadLimitKBps: dlLimit)
         } else {
             // URL .torrent jarak jauh: unduh dulu file-nya lalu addTorrent.
             guard let remoteURL = URL(string: item.urlString),
@@ -752,9 +1168,9 @@ final class QueueManager: ObservableObject {
             let (tmp, _) = try await URLSession.shared.download(for: request)
             gid = try await aria2.addTorrent(source: .torrentFile(tmp),
                                             destinationDirectory: (item.destinationPath as NSString).deletingLastPathComponent,
-                                            selectedIndexes: selected)
+                                            selectedIndexes: selected, downloadLimitKBps: dlLimit)
         }
-        await MainActor.run {
+        mainRun {
             if let idx = self.items.firstIndex(where: { $0.id == item.id }) {
                 self.items[idx].engineId = gid
                 self.save()
@@ -807,18 +1223,30 @@ final class QueueManager: ObservableObject {
                 }
             }
         }
-        await MainActor.run {
+        mainRun {
             guard let idx = self.items.firstIndex(where: { $0.id == item.id }) else { return }
             // Guard generasi: pause/cancel/relaunch yang selesai lebih dulu
             // tidak boleh mengubah item yang sudah digantikan (fix resurrect).
             guard self.mediaGen[item.id] == gen,
                   self.mediaTasks[item.id]?.isCancelled != true else { return }
+            if let mismatch = Self.checksumMismatch(path: file.path,
+                                                    expectedRaw: item.expectedChecksum) {
+                self.items[idx].status = .failed
+                self.items[idx].errorMessage = mismatch
+                NotificationService.shared.notifyFailed(fileName: item.fileName, reason: mismatch)
+                self.save()
+                self.launchNextIfNeeded()
+                return
+            }
             self.items[idx].status = .completed
             self.items[idx].completedAt = Date()
-            self.items[idx].destinationPath = file.path
-            self.items[idx].fileName = file.lastPathComponent
-            NotificationService.shared.notifyCompleted(fileName: self.items[idx].fileName, fileURL: file)
+            self.retryAttempts[item.id] = nil
+            let finalFile = self.postProcess(file, itemID: item.id)
+            self.items[idx].destinationPath = finalFile.path
+            self.items[idx].fileName = finalFile.lastPathComponent
+            NotificationService.shared.notifyCompleted(fileName: finalFile.lastPathComponent, fileURL: finalFile)
             self.save()
+            self.archiveToHistory(self.items[idx])
             self.updateDockBadge()
             self.maybeScheduleShutdown()
             self.launchNextIfNeeded()
@@ -832,8 +1260,8 @@ final class QueueManager: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             self.pollTimer?.invalidate()
-            self.pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-                Task { @MainActor in self?.pollOnce() }
+            self.pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
+                Task { @MainActor in self.pollOnce() }
             }
         }
     }
@@ -855,7 +1283,7 @@ final class QueueManager: ObservableObject {
                 do {
                     if let st = try await aria2.status(engineId: item.engineId!) {
                         self.rpcFailCount.removeValue(forKey: item.engineId!)
-                        await MainActor.run {
+                        mainRun {
                             guard let idx = self.items.firstIndex(where: { $0.id == item.id }) else { return }
                             self.items[idx].totalBytes = st.totalBytes
                             self.items[idx].downloadedBytes = st.downloadedBytes
@@ -921,9 +1349,25 @@ final class QueueManager: ObservableObject {
                                 } else {
                                     self.items[idx].status = .completed
                                     self.items[idx].completedAt = Date()
-                                    NotificationService.shared.notifyCompleted(
-                                        fileName: self.items[idx].fileName,
-                                        fileURL: URL(fileURLWithPath: self.items[idx].destinationPath))
+                                    self.retryAttempts[item.id] = nil
+                                    if let mismatch = Self.checksumMismatch(
+                                        path: donePath,
+                                        expectedRaw: self.items[idx].expectedChecksum) {
+                                        try? FileManager.default.removeItem(atPath: donePath)
+                                        self.items[idx].status = .failed
+                                        self.items[idx].errorMessage = mismatch
+                                        NotificationService.shared.notifyFailed(
+                                            fileName: doneName, reason: mismatch)
+                                    } else {
+                                        let finalFile = self.postProcess(
+                                            URL(fileURLWithPath: donePath), itemID: item.id)
+                                        self.items[idx].destinationPath = finalFile.path
+                                        self.items[idx].fileName = finalFile.lastPathComponent
+                                        NotificationService.shared.notifyCompleted(
+                                            fileName: finalFile.lastPathComponent,
+                                            fileURL: finalFile)
+                                        self.archiveToHistory(self.items[idx])
+                                    }
                                 }
                             } else if let err = st.errorMessage {
                                 self.items[idx].status = .failed
@@ -940,7 +1384,7 @@ final class QueueManager: ObservableObject {
                                     Task { [weak self] in
                                         guard let self = self,
                                               await self.probeCloudflare(item: item) else { return }
-                                        await MainActor.run {
+                                        mainRun {
                                             guard let j = self.items.firstIndex(where: { $0.id == failedID }),
                                                   self.items[j].status == .failed else { return }
                                             self.items[j].errorMessage = NSLocalizedString("err.cloudflare", value: "Situs memverifikasi browser (Cloudflare). Buka link di browser sampai verifikasi selesai, lalu BATAL unduhan di browser (cookie tetap tersimpan) dan kirim ulang dari sini — cookie & User-Agent terbaru ikut terbawa.", comment: "")
@@ -961,7 +1405,7 @@ final class QueueManager: ObservableObject {
                         self.rpcFailCount[gid] = n
                         if n > 10 {
                             self.rpcFailCount.removeValue(forKey: gid)
-                            await MainActor.run {
+                            mainRun {
                                 guard let idx = self.items.firstIndex(where: { $0.id == item.id }) else { return }
                                 self.items[idx].engineId = nil
                                 self.requeue(item.id)
@@ -971,7 +1415,7 @@ final class QueueManager: ObservableObject {
                 }
             }
             if changed {
-                await MainActor.run {
+                mainRun {
                     self.save()
                     self.launchNextIfNeeded()
                     self.updateDockBadge()
@@ -987,7 +1431,7 @@ final class QueueManager: ObservableObject {
 
     /// Syarat shutdown: ada item dan semuanya sudah selesai/gagal (tak ada yang
     /// berjalan, antre, atau dijeda — jeda berarti pengguna ingin lanjut nanti).
-    static func shouldShutdown(items: [DownloadItem]) -> Bool {
+    nonisolated static func shouldShutdown(items: [DownloadItem]) -> Bool {
         guard !items.isEmpty else { return false }
         return items.allSatisfy { $0.status == .completed || $0.status == .failed }
     }
@@ -1002,7 +1446,7 @@ final class QueueManager: ObservableObject {
         shutdownTask = Task {
             try? await Task.sleep(nanoseconds: 60_000_000_000)
             guard !Task.isCancelled else { return }
-            await MainActor.run { self.executeShutdown() }
+            mainRun { self.executeShutdown() }
         }
     }
 
@@ -1060,10 +1504,19 @@ final class QueueManager: ObservableObject {
         }
     }
 
+    /// Verifikasi checksum file hasil unduhan. Kembalikan pesan bila tidak cocok.
+    nonisolated static func checksumMismatch(path: String, expectedRaw: String?) -> String? {
+        guard let expected = ExpectedChecksum.parse(expectedRaw),
+              let actual = fileChecksum(path: path, algorithm: expected.algorithm),
+              actual.lowercased() != expected.hex.lowercased() else { return nil }
+        return String(format: NSLocalizedString("err.checksum", value: "Checksum tidak cocok. Diharapkan %@, didapat %@.", comment: ""),
+                      expected.hex, actual)
+    }
+
     /// Validasi pasca-unduh: tolak halaman HTML yang menyamar jadi file
     /// (halaman login/konfirmasi/Cloudflare yang lolos — bukan file asli).
     /// Murni-sebagian (bisa diuji via file fixture): true = file sampah.
-    static func isHTMLInterstitial(path: String, fileName: String) -> Bool {
+    nonisolated static func isHTMLInterstitial(path: String, fileName: String) -> Bool {
         guard let fh = FileHandle(forReadingAtPath: path) else { return false }
         defer { try? fh.close() }
         let data = fh.readData(ofLength: 2048)
@@ -1080,7 +1533,7 @@ final class QueueManager: ObservableObject {
     /// "file" hasil unduhan. Penyebab paling umum "access denied" walau cookie
     /// benar: `cf_clearance` basi atau User-Agent tidak sama dengan browser
     /// yang menerbitkannya.
-    static func savedFileIsCloudflareChallenge(path: String) -> Bool {
+    nonisolated static func savedFileIsCloudflareChallenge(path: String) -> Bool {
         guard let fh = FileHandle(forReadingAtPath: path) else { return false }
         defer { try? fh.close() }
         let data = fh.readData(ofLength: 8192)
@@ -1105,6 +1558,29 @@ final class QueueManager: ObservableObject {
     }
 
     private func save() {
-        PersistenceStore.shared.saveQueue(items)
+        self.store.saveQueue(items)
+    }
+
+    /// Pindahkan salinan item selesai ke arsip riwayat (maks 500 entri).
+    private func archiveToHistory(_ item: DownloadItem) {
+        guard !history.contains(where: { $0.id == item.id }) else { return }
+        history.insert(item, at: 0)
+        if history.count > 500 { history.removeLast(history.count - 500) }
+        self.store.saveHistory(history)
+    }
+
+    func clearHistory() {
+        history.removeAll()
+        self.store.saveHistory([])
+    }
+
+    /// Hapus entri riwayat (opsional ikut hapus file dari disk).
+    func removeFromHistory(_ targets: [DownloadItem], deleteFiles: Bool = false) {
+        let ids = Set(targets.map { $0.id })
+        if deleteFiles {
+            for item in history where ids.contains(item.id) { deleteFromDisk(item.destinationPath) }
+        }
+        history.removeAll { ids.contains($0.id) }
+        self.store.saveHistory(history)
     }
 }

@@ -46,4 +46,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     });
     sendResponse(out.slice(0, 20));
   }
+  if (msg?.type === "page-links") {
+    const links = [];
+    const seen = new Set();
+    document.querySelectorAll("a[href]").forEach((el) => {
+      const url = el.href || "";
+      if (!/^https?:\/\//i.test(url) || seen.has(url)) return;
+      seen.add(url);
+      links.push(url);
+    });
+    sendResponse(links.slice(0, 200));
+  }
 });

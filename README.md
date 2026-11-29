@@ -122,7 +122,34 @@ terunduh**, dengan tampilan dan perilaku khas aplikasi bawaan Apple.
   Pengaturan → Umum → Bahasa.
 - **Jalankan saat login** memakai `SMAppService` (Pengaturan → Umum).
 - **App Intents / Shortcuts**: *Add Download with Getto*, *Pause All Downloads*,
-  *Resume All Downloads*, *Toggle Slow Mode*. Juga tersedia di Spotlight.
+  *Resume All Downloads*, *Toggle Slow Mode*, *Get Download Status*,
+  *Cancel All Downloads*, *Set Speed Limit*, *Schedule Downloads*. Juga tersedia
+  di Spotlight.
+
+### 7. Riwayat, prioritas & penjadwalan lanjutan
+- **Riwayat** terpisah dari antrean: item selesai diarsipkan otomatis (maks 500
+  entri) dan bisa dihapus tanpa mengganggu unduhan aktif.
+- **Prioritas antrean** (Tinggi/Normal/Rendah) lewat menu kartu atau panel detail;
+  unduhan bisa diurutkan berdasarkan prioritas dan di-*drag* untuk mengatur urutan.
+- **Bandwidth scheduler**: batasi kecepatan hanya pada rentang jam tertentu
+  (mis. 23.00–07.00, lintas tengah malam didukung).
+- **Retry otomatis** untuk gagal jaringan dengan backoff, plus retry saat mesin
+  aria2 gagal dinyalakan. Jika mesin tetap gagal, banner di daftar memberi
+  tombol *Coba Lagi* — unduhan tidak lagi diam tanpa penjelasan.
+- **Verifikasi checksum** (MD5/SHA-256) pada kolom Lanjutan sheet Tambah.
+- **Aksi pasca unduhan** opsional: buka file, ekstrak arsip (zip/tar), dan rapikan
+  ke folder per kategori.
+- **Template nama file** dengan placeholder `{filename}`, `{title}`, `{site}`,
+  `{date}`, `{quality}`, `{id}` (Pengaturan → Lanjutan).
+
+### 8. Ekstensi browser lanjutan
+- Tombol **Semua** di popup mengirim semua link http(s) di halaman sekaligus
+  (dedupe, maks 200).
+- Badge toolbar menampilkan jumlah link yang dikirim; ringkasan antrean
+  (aktif/antre/selesai/riwayat) ditampilkan di kartu status.
+- Shortcut: `⌘⇧G` membuka popup, `⌘⇧U` mengirim halaman aktif langsung.
+- Manifest firefox (`browser_specific_settings`) dan native host Firefox turut
+  dipasang saat **Pasang integrasi**.
 
 ---
 
@@ -158,13 +185,13 @@ terunduh**, dengan tampilan dan perilaku khas aplikasi bawaan Apple.
 
 | Tab | Isi |
 |---|---|
-| Umum | Folder unduhan, tampilan, **bahasa**, notifikasi selesai/gagal, **shutdown otomatis**, **jalankan saat login** (`SMAppService`), catatan privasi. |
-| Unduhan | Unduhan bersamaan, segmen per file, batas kecepatan global (bisa dioverride per item di sheet Tambah → Lanjutan), jadwal mulai, perilaku duplikat. |
+| Umum | Folder unduhan, tampilan, **bahasa**, notifikasi selesai/gagal, aksi pasca unduhan (buka/ekstrak/rapikan), **shutdown otomatis**, **jalankan saat login** (`SMAppService`), catatan privasi. |
+| Unduhan | Unduhan bersamaan, segmen per file, batas kecepatan global (bisa dioverride per item), **bandwidth scheduler per jam**, retry otomatis, jadwal mulai, perilaku duplikat. |
 | Video | Kualitas/format/codec/audio default, audio saja, **ID video di nama file (opsional)**, perbarui yt-dlp. |
 | Torrent | Port, batas unduh/unggah, DHT, PEX, enkripsi, rasio seeding, handler magnet/`.torrent`. |
 | Jaringan | Cookie, username/password basic auth, **proxy HTTP/SOCKS**. |
 | Browser | Status ekstensi, ID ekstensi, pasang integrasi, buka folder ekstensi. |
-| Lanjutan | Tampilkan log (diredaksi), **reset antrean** (hapus semua dengan konfirmasi), info keamanan bundle. |
+| Lanjutan | **Penampil log di aplikasi** + log eksternal (diredaksi), **template nama file**, **hapus riwayat**, **reset antrean** (hapus semua dengan konfirmasi), info keamanan bundle. |
 
 ---
 
@@ -349,9 +376,13 @@ scripts/          # fetch-binaries.sh, build.sh, make-dmg.sh
 - Keamanan: HTTP server hanya di **loopback** `127.0.0.1:17842` dan
   dilindungi token dari native messaging (header `X-Getto-Token`); rahasia
   disimpan di **Keychain**; log otomatis **diredaksi**.
-- Unit test: `GettoTests/GettoCoreTests.swift` memakai `@testable import Getto`.
-  Jalankan lewat `xcodebuild -project Getto.xcodeproj -scheme GettoTests
-  -configuration Debug test` (atau `⌘U` di Xcode).
+- Unit test: `GettoTests/GettoCoreTests.swift` (37 test) memakai
+  `@testable import Getto`, mencakup sanitasi header, normalisasi Google Drive,
+  checksum, bandwidth scheduler, retry, dan template nama file. Jalankan lewat
+  `xcodebuild -project Getto.xcodeproj -scheme GettoTests -configuration Debug
+  test` (atau `⌘U` di Xcode).
+- State `QueueManager` diisolasi penuh ke `@MainActor`; helper murni bersifat
+  `nonisolated`. Penyimpanan dapat disuntik via protokol `PersistenceStoring`.
 - Lihat rencana awal di `prompt.md`.
 
 ---

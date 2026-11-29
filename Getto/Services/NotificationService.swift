@@ -18,6 +18,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    @MainActor
     func notifyCompleted(fileName: String, fileURL: URL?) {
         guard QueueManager.shared.settings.notifyCompleted else { return }
         let content = UNMutableNotificationContent()
@@ -40,6 +41,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         NSApp.requestUserAttention(.informationalRequest)
     }
 
+    @MainActor
     func notifyFailed(fileName: String, reason: String) {
         guard QueueManager.shared.settings.notifyFailed else { return }
         let content = UNMutableNotificationContent()

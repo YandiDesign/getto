@@ -12,6 +12,7 @@ struct SettingsView: View {
     @AppStorage("getto.language") private var language: String = "system"
     @State private var showRestartHint = false
     @State private var showResetConfirm = false
+    @State private var showInlineLog = false
 
     var body: some View {
         TabView {
@@ -66,6 +67,9 @@ struct SettingsView: View {
             Group {
                 Toggle(tr("settings.notifyDone", "Notifikasi saat unduhan selesai"), isOn: $vm.settings.notifyCompleted)
                 Toggle(tr("settings.notifyFail", "Notifikasi saat unduhan gagal"), isOn: $vm.settings.notifyFailed)
+                Toggle(tr("settings.autoOpen", "Buka file otomatis setelah selesai"), isOn: $vm.settings.autoOpenCompleted)
+                Toggle(tr("settings.autoUnarchive", "Ekstrak arsip otomatis (zip/tar)"), isOn: $vm.settings.autoUnarchiveCompleted)
+                Toggle(tr("settings.organize", "Rapikan ke folder per kategori"), isOn: $vm.settings.organizeByCategory)
                 Toggle(tr("settings.shutdown", "Matikan komputer saat semua unduhan selesai"), isOn: $vm.settings.shutdownWhenDone)
             }
             Text(tr("settings.shutdownNote", "Komputer dimatikan 60 detik setelah selesai (bisa dibatalkan dengan menambah unduhan). Butuh izin Aksesibilitas saat pertama dipakai."))
@@ -79,10 +83,28 @@ struct SettingsView: View {
         Form {
             Stepper(String(format: tr("settings.concurrent", "Unduhan bersamaan: %d"), vm.settings.maxConcurrentDownloads), value: $vm.settings.maxConcurrentDownloads, in: 1...10)
             Stepper(String(format: tr("settings.segments", "Segmen per file: %d"), vm.settings.segmentsPerDownload), value: $vm.settings.segmentsPerDownload, in: 1...16)
+            Stepper(String(format: tr("settings.retry", "Retry unduhan gagal: %d kali"), vm.settings.maxRetryAttempts), value: $vm.settings.maxRetryAttempts, in: 0...5)
+            Stepper(String(format: tr("settings.engineRetry", "Retry mesin gagal: %d kali"), vm.settings.maxEngineRetryAttempts), value: $vm.settings.maxEngineRetryAttempts, in: 0...5)
             HStack {
                 Text(tr("settings.speedLimit", "Batas kecepatan global (KB/s, 0 = tanpa batas)"))
                 TextField("0", value: $vm.settings.globalSpeedLimitKBps, formatter: NumberFormatter())
                     .frame(width: 80)
+            }
+            Toggle(tr("settings.scheduleBandwidth", "Jadwalkan batas kecepatan per jam"), isOn: $vm.settings.bandwidthScheduleEnabled)
+            if vm.settings.bandwidthScheduleEnabled {
+                Group {
+                    HStack {
+                        Text(tr("settings.window", "Jendela (jam 0–23)"))
+                        TextField("0", value: $vm.settings.bandwidthStartHour, formatter: NumberFormatter()).frame(width: 46)
+                        Text("→")
+                        TextField("0", value: $vm.settings.bandwidthEndHour, formatter: NumberFormatter()).frame(width: 46)
+                        Spacer()
+                        Text(tr("settings.limit", "Batas KB/s"))
+                        TextField("0", value: $vm.settings.scheduledSpeedLimitKBps, formatter: NumberFormatter()).frame(width: 70)
+                    }
+                    Text(tr("settings.windowNote", "Contoh 23 → 7 berarti malam sampai pagi. Mode lambat selalu mengalahkan jadwal."))
+                        .font(.caption).foregroundColor(.secondary)
+                }
             }
             Picker(tr("settings.ifExists", "Jika file sudah ada"), selection: $vm.settings.duplicateBehavior) {
                 Text(tr("settings.exists.rename", "Ganti nama")).tag("rename")
@@ -109,6 +131,7 @@ struct SettingsView: View {
             Toggle(tr("settings.audioOnlyDefault", "Audio saja sebagai default"), isOn: $vm.settings.defaultAudioOnly)
             Toggle(tr("settings.includeVideoID", "Tambahkan ID video di nama file"), isOn: $vm.settings.includeVideoIDInFilename)
                 .help(tr("settings.includeVideoID.note", "Contoh: Judul Video [dQw4w9WgXcQ].mp4. Matikan agar nama file hanya judul."))
+
             Picker(tr("settings.cookiesFromBrowser", "Cookie browser otomatis (video)"), selection: $vm.settings.cookiesFromBrowser) {
                 Text(tr("settings.cookiesFromBrowser.off", "Mati")).tag("")
                 Text("Chrome").tag("chrome")
@@ -120,6 +143,21 @@ struct SettingsView: View {
             }
             Text(tr("settings.cookiesFromBrowser.note", "Untuk link yang ditempel manual (tanpa lewat ekstensi). Butuh akses keychain sekali."))
                 .font(.caption).foregroundColor(.secondary)
+            HStack {
+                Text(tr("settings.defaultSubtitle", "Bahasa subtitle default"))
+                    .frame(width: 170, alignment: .leading)
+                TextField(tr("add.subtitleHint", "mis. id,en"), text: Binding(
+                    get: { vm.settings.defaultSubtitleLangs.joined(separator: ",") },
+                    set: { value in
+                        vm.settings.defaultSubtitleLangs = value
+                            .components(separatedBy: ",")
+                            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                            .filter { !$0.isEmpty }
+                    }
+                ))
+                .textFieldStyle(.roundedBorder)
+                Toggle(tr("add.embed", "Embed"), isOn: $vm.settings.defaultEmbedSubtitle)
+            }
             HStack {
                 Button(tr("settings.updateEngine", "Perbarui mesin yt-dlp")) { vm.updateYtDlp() }
                     .noFocusRing()
@@ -197,6 +235,32 @@ struct SettingsView: View {
         Form {
             Button(tr("settings.showLog", "Tampilkan Log")) { Logger.revealLog() }
                 .noFocusRing()
+            Button(showInlineLog
+                   ? tr("settings.hideInlineLog", "Sembunyikan Log")
+                   : tr("settings.showInlineLog", "Lihat Log di Aplikasi")) {
+                showInlineLog.toggle()
+            }
+            .noFocusRing()
+            if showInlineLog {
+                ScrollView {
+                    Text(verbatim: Logger.recentLines().isEmpty
+                         ? tr("settings.logEmpty", "Belum ada log.")
+                         : Logger.recentLines())
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(height: 180)
+                .padding(8)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+            }
+            TextField(tr("settings.template", "Template nama file (opsional)"), text: $vm.settings.filenameTemplate)
+            Text(tr("settings.templateNote", "Placeholder: {filename}, {title}, {site}, {date}, {quality}, {id}."))
+                .font(.caption).foregroundColor(.secondary)
+            Button(tr("settings.clearHistory", "Hapus riwayat unduhan")) {
+                QueueManager.shared.clearHistory()
+            }
+            .noFocusRing()
             Button(tr("settings.resetQueue", "Reset antrean (hapus semua)")) {
                 showResetConfirm = true
             }

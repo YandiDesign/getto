@@ -194,6 +194,25 @@ final class LocalHTTPServer {
             self.respond(conn, status: 200, json: ["ok": true, "version": "1.0", "transport": "http"])
             return
         }
+        if method == "GET", path == "/status" {
+            guard self.isAuthorized(headers: headers, obj: [:]) else {
+                self.respond(conn, status: 403, json: ["ok": false, "message": "ditolak"])
+                return
+            }
+            DispatchQueue.main.async {
+                let items = QueueManager.shared.items
+                let json: [String: Any] = [
+                    "ok": true,
+                    "active": items.filter { $0.status == .downloading }.count,
+                    "queued": items.filter { $0.status == .queued || $0.status == .paused }.count,
+                    "completed": items.filter { $0.status == .completed }.count,
+                    "failed": items.filter { $0.status == .failed }.count,
+                    "history": QueueManager.shared.history.count
+                ]
+                self.respond(conn, status: 200, json: json)
+            }
+            return
+        }
         guard method == "POST" else {
             self.respond(conn, status: 404, json: ["ok": false, "message": "tidak dikenal"])
             return
@@ -210,7 +229,12 @@ final class LocalHTTPServer {
         }
 
         if path == "/add" {
-            guard let url = obj["url"] as? String, !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            let many = (obj["urls"] as? [String])?.filter {
+                !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            } ?? []
+            let single = obj["url"] as? String ?? ""
+            let links = many.isEmpty ? single : many.joined(separator: "\n")
+            guard !links.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 self.respond(conn, status: 400, json: ["ok": false, "message": "URL kosong"])
                 return
             }
@@ -242,11 +266,13 @@ final class LocalHTTPServer {
                 }
             }
             DispatchQueue.main.async {
-                QueueManager.shared.addLinks(url, headers: outHeaders)
+                QueueManager.shared.addLinks(links, headers: outHeaders)
             }
             // Jangan log URL (bisa memuat token/query sensitif) atau nilai header.
             Logger.log("localhttp /add diterima")
-            self.respond(conn, status: 200, json: ["ok": true, "transport": "http", "cookiesSent": !outHeaders.isEmpty])
+            self.respond(conn, status: 200, json: ["ok": true, "transport": "http",
+                                                   "cookiesSent": !outHeaders.isEmpty,
+                                                   "count": max(1, many.count)])
             return
         }
         if path == "/open-sheet" {

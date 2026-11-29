@@ -40,6 +40,24 @@ enum KeychainStore {
         }
     }
 
+    // MARK: - Header sensitif per item antrean
+
+    /// Cookie/Authorization milik satu unduhan tidak boleh ditulis ke
+    /// queue.json. Disimpan di Keychain dengan kunci ber-UUID item.
+    static func itemHeadersKey(_ id: UUID) -> String { "item.\(id.uuidString).headers" }
+
+    static func setItemHeaders(_ headers: [String: String], for id: UUID) {
+        setDictionary(headers, for: itemHeadersKey(id))
+    }
+
+    static func itemHeaders(for id: UUID) -> [String: String] {
+        dictionary(for: itemHeadersKey(id))
+    }
+
+    static func deleteItemHeaders(for id: UUID) {
+        set(nil, for: itemHeadersKey(id))
+    }
+
     /// Kamus header sensitif disimpan sebagai JSON di satu entri Keychain.
     static func dictionary(for key: String) -> [String: String] {
         guard let raw = string(for: key), let data = raw.data(using: .utf8),

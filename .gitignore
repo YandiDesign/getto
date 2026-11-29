@@ -34,6 +34,9 @@ xcuserdata/
 # Lisensi tiap binary ada di THIRD_PARTY_NOTICES.md.
 Getto/Resources/bin/
 
+# State tools editor (Serena)
+.serena/
+
 # Rahasia lain
 .env
 .env.*

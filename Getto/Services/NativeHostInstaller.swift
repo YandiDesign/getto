@@ -33,7 +33,9 @@ enum NativeHostInstaller {
         let id = extensionID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !id.isEmpty else { return [] }
         UserDefaults.standard.set(id, forKey: idDefaultsKey)
-        return writeManifest(extensionID: id)
+        let installed = writeManifest(extensionID: id)
+        _ = writeFirefoxManifest()
+        return installed
     }
 
     /// Repair saat launch: tulis ulang manifest HANYA bila belum ada atau
@@ -57,6 +59,7 @@ enum NativeHostInstaller {
         if needsWrite {
             Logger.log("NativeHost repair (path/ID berubah)")
             writeManifest(extensionID: savedExtensionID)
+            _ = writeFirefoxManifest()
         }
     }
 
@@ -91,6 +94,32 @@ enum NativeHostInstaller {
             }
         }
         return ok
+    }
+
+    /// Firefox memakai `allowed_extensions` (bukan `allowed_origins`) dan folder
+    /// profil berbeda. ID harus sama dengan `browser_specific_settings.gecko.id`
+    /// di manifest.json ekstensi.
+    @discardableResult
+    private static func writeFirefoxManifest() -> Bool {
+        guard let hostBinary = currentHostBinary() else { return false }
+        let dir = NSHomeDirectory() + "/Library/Application Support/Mozilla/NativeMessagingHosts"
+        do {
+            try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            let manifest: [String: Any] = [
+                "name": hostName,
+                "description": "Getto download manager native host",
+                "path": hostBinary.path,
+                "type": "stdio",
+                "allowed_extensions": ["getto@getto.app"]
+            ]
+            let data = try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: URL(fileURLWithPath: (dir as NSString).appendingPathComponent("\(hostName).json")), options: .atomic)
+            Logger.log("NativeHost dipasang untuk Firefox")
+            return true
+        } catch {
+            Logger.log("NativeHost Firefox gagal: \(error)")
+            return false
+        }
     }
 
     static func isInstalled() -> Bool {

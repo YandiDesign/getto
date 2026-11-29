@@ -2,13 +2,16 @@ import Foundation
 import Combine
 
 /// Jembatan Settings UI <-> AppSettings (Codable) di QueueManager.
+@MainActor
 final class SettingsViewModel: ObservableObject {
     @Published var settings: AppSettings {
         didSet {
             if oldValue.launchAtLogin != settings.launchAtLogin {
                 LoginItemManager.setEnabled(settings.launchAtLogin)
             }
-            QueueManager.shared.settings = settings
+            // QueueManager kini terisolasi main actor; tulis lewat Task.
+            let latest = settings
+            Task { @MainActor in QueueManager.shared.settings = latest }
         }
     }
     @Published var nativeHostStatus: String = ""

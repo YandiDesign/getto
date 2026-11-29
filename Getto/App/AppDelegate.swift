@@ -67,6 +67,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         URLRouter.handle(url)
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let active = QueueManager.shared.items.filter {
+            $0.status == .downloading || $0.status == .queued || $0.status == .seeding
+        }
+        guard !active.isEmpty else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = NSLocalizedString("quit.title", value: "Hentikan unduhan yang berjalan?", comment: "")
+        alert.informativeText = String(format: NSLocalizedString("quit.message", value: "%d unduhan masih aktif. Unduhan akan dijeda dan dapat dilanjutkan lain kali.", comment: ""), active.count)
+        alert.addButton(withTitle: NSLocalizedString("quit.stop", value: "Hentikan & Keluar", comment: ""))
+        alert.addButton(withTitle: NSLocalizedString("common.cancel", value: "Batal", comment: ""))
+        alert.alertStyle = .warning
+        return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         QueueManager.shared.stop()
     }

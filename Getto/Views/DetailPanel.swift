@@ -189,6 +189,19 @@ struct DetailPanel: View {
                             .font(.system(size: 14.5, weight: .bold, design: .rounded))
                             .lineLimit(2)
                         statusPill(item.status)
+                        if item.status != .completed {
+                            Picker(NSLocalizedString("detail.priority", value: "Prioritas", comment: ""),
+                                   selection: Binding(
+                                    get: { item.priority },
+                                    set: { queue.setPriority([item], priority: $0) }
+                                   )) {
+                                Text(NSLocalizedString("priority.high", value: "Tinggi", comment: "")).tag(0)
+                                Text(NSLocalizedString("priority.normal", value: "Normal", comment: "")).tag(1)
+                                Text(NSLocalizedString("priority.low", value: "Rendah", comment: "")).tag(2)
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(width: 190)
+                        }
                     }
                     Spacer()
                 }

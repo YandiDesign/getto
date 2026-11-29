@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 // MARK: - Kolom daftar: search kaca, judul, kartu unduhan, mode grid
 
@@ -15,7 +16,8 @@ struct DownloadListView: View {
     @State private var pendingDelete: [DownloadItem] = []
 
     var body: some View {
-        let list = vm.filtered(queue.items)
+        let displayItems = vm.selection == .history ? queue.history : queue.items
+        let list = vm.filtered(displayItems)
         VStack(alignment: .leading, spacing: 12) {
             // Search kaca
             HStack(spacing: 8) {
@@ -45,6 +47,22 @@ struct DownloadListView: View {
             .shadow(color: .black.opacity(0.1), radius: 8, y: 4)
             .padding(.horizontal, 16)
             .padding(.top, 14)
+
+            // Mesin unduh gagal start: beri jalan keluar, jangan diam saja.
+            if let engineError = queue.engineError {
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)
+                    Text(engineError).font(.system(size: 11.5)).lineLimit(2)
+                    Spacer(minLength: 4)
+                    Button(NSLocalizedString("common.retry", value: "Coba Lagi", comment: "")) {
+                        queue.retryEngineNow()
+                    }
+                    .font(.caption).noFocusRing()
+                }
+                .padding(10)
+                .glassCard(radius: 12, tint: .orange, showStroke: false)
+                .padding(.horizontal, 16)
+            }
 
             // Judul + toggle
             HStack(alignment: .firstTextBaseline) {
@@ -106,6 +124,16 @@ struct DownloadListView: View {
                                 checked: vm.isChecked(item)
                             )
                             .onTapGesture { handleTap(item) }
+                            .onDrag { NSItemProvider(object: item.id.uuidString as NSString) }
+                            .onDrop(of: [.text], isTargeted: nil) { providers in
+                                guard let provider = providers.first else { return false }
+                                provider.loadObject(ofClass: NSString.self) { object, _ in
+                                    guard let id = object as? String,
+                                          let dragged = queue.items.first(where: { $0.id.uuidString == id }) else { return }
+                                    DispatchQueue.main.async { queue.move(dragged, before: item) }
+                                }
+                                return true
+                            }
                         }
                     }
                     .padding(.horizontal, 16)
@@ -117,7 +145,7 @@ struct DownloadListView: View {
             // Baris aksi diletakkan sebagai elemen layout (bukan .overlay):
             // dengan .overlay, kartu yang ada di balik tombol tong sampah
             // tetap menerima klik sehingga tombolnya tidak bisa ditekan.
-            if vm.selectionMode && !queue.items.isEmpty {
+            if vm.selectionMode && !displayItems.isEmpty {
                 selectionBar
                     .padding(.horizontal, 16)
                     .padding(.bottom, 14)
@@ -130,17 +158,30 @@ struct DownloadListView: View {
             DeleteDownloadsSheet(
                 targets: pendingDelete,
                 onDeleteFiles: {
-                    queue.cancel(pendingDelete, deleteFiles: true)
+                    if vm.selection == .history { queue.removeFromHistory(pendingDelete, deleteFiles: true) }
+                    else { queue.cancel(pendingDelete, deleteFiles: true) }
                     afterBulkDelete()
                 },
                 onRemoveFromList: {
-                    queue.cancel(pendingDelete, deleteFiles: false)
+                    if vm.selection == .history { queue.removeFromHistory(pendingDelete) }
+                    else { queue.cancel(pendingDelete, deleteFiles: false) }
                     afterBulkDelete()
                 }
             )
         }
         .onChange(of: queue.items) { newValue in
-            vm.pruneSelection(newValue)
+            if vm.selection != .history { vm.pruneSelection(newValue) }
+        }
+        .onChange(of: queue.history) { newValue in
+            if vm.selection == .history { vm.pruneSelection(newValue) }
+        }
+        .sheet(item: $queue.torrentSelection) { state in
+            TorrentFilePickerSheet(
+                files: state.files,
+                title: state.itemName,
+                onDone: { queue.confirmTorrentSelection(indexes: $0) },
+                onCancel: { queue.cancelTorrentSelection() }
+            )
         }
     }
 
@@ -179,7 +220,7 @@ struct DownloadListView: View {
         }
         .buttonStyle(.plain)
         .noFocusRing()
-        .disabled(queue.items.isEmpty)
+        .disabled(vm.selection == .history || queue.items.isEmpty)
         .opacity(queue.items.isEmpty ? 0.4 : 1)
         .help(NSLocalizedString("select.enter", value: "Pilih unduhan", comment: ""))
     }
@@ -199,8 +240,9 @@ struct DownloadListView: View {
     }
 
     private var selectionBar: some View {
-        let list = vm.filtered(queue.items)
-        let checked = vm.checkedItems(from: queue.items)
+        let shown = vm.selection == .history ? queue.history : queue.items
+        let list = vm.filtered(shown)
+        let checked = vm.checkedItems(from: shown)
         let allOn = vm.allChecked(in: list)
         return HStack(spacing: 10) {
             Button {
@@ -588,6 +630,18 @@ struct DownloadCard: View {
                 dismissThen {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(item.urlString, forType: .string)
+                }
+            }
+            if item.status == .queued || item.status == .paused || item.status == .downloading {
+                Divider()
+                menuRow("flame", NSLocalizedString("priority.high", value: "Prioritas Tinggi", comment: "")) {
+                    dismissThen { queue.setPriority([item], priority: 0) }
+                }
+                menuRow("equal", NSLocalizedString("priority.normal", value: "Prioritas Normal", comment: "")) {
+                    dismissThen { queue.setPriority([item], priority: 1) }
+                }
+                menuRow("arrow.down", NSLocalizedString("priority.low", value: "Prioritas Rendah", comment: "")) {
+                    dismissThen { queue.setPriority([item], priority: 2) }
                 }
             }
             if item.status == .completed {

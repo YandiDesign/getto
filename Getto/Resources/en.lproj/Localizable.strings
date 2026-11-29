@@ -228,3 +228,44 @@
 "item.speedLimit" = "Speed limit (KB/s, 0 = global)";
 
 "sidebar.queued" = "Queued";
+
+/* Sprint 1 — torrent picker, playlist, subtitle defaults */
+"torrent.pickHint" = "Check the files you want to download.";
+"torrent.pickCount" = "%1$d of %2$d files";
+"add.playlist.load" = "Load playlist / channel";
+"add.playlist.empty" = "Playlist is empty or unsupported.";
+"add.playlist.title" = "Playlist — %d videos";
+"settings.defaultSubtitle" = "Default subtitle languages";
+
+/* Sprint 2 — reliability, checksum, post-download actions */
+"engine.unavailable" = "The download engine could not be started. Check the Getto installation and try again.";
+"err.checksum" = "Checksum mismatch. Expected %1$@, got %2$@.";
+"add.checksumHint" = "Checksum (md5:… or sha256:…)";
+"settings.autoOpen" = "Open files automatically when finished";
+"settings.autoUnarchive" = "Extract archives automatically (zip/tar)";
+"settings.organize" = "Sort finished files into category folders";
+"settings.retry" = "Retry failed downloads: %d times";
+"settings.engineRetry" = "Retry engine startup: %d times";
+"quit.title" = "Stop active downloads?";
+"quit.message" = "%d downloads are still active. They will be paused and can be resumed later.";
+"quit.stop" = "Stop & Quit";
+
+/* Sprint 3 — history, priority, scheduler, naming */
+"sidebar.history" = "History";
+"settings.clearHistory" = "Clear download history";
+"sort.priority" = "Priority";
+"detail.priority" = "Priority";
+"priority.high" = "High";
+"priority.normal" = "Normal";
+"priority.low" = "Low";
+"settings.scheduleBandwidth" = "Schedule speed limit by time of day";
+"settings.window" = "Window (hour 0–23)";
+"settings.limit" = "Limit KB/s";
+"settings.windowNote" = "E.g. 23 → 7 means evening until morning. Slow mode always wins.";
+"settings.template" = "Filename template (optional)";
+"settings.templateNote" = "Placeholders: {filename}, {title}, {site}, {date}, {quality}, {id}. Leave empty for the original name.";
+"settings.showInlineLog" = "View Log in App";
+"settings.hideInlineLog" = "Hide Log";
+"settings.logEmpty" = "No log entries yet.";
+"err.badTorrentPort" = "Invalid torrent port (must be 1–65535).";
+"err.noAppSupport" = "Application Support directory not found.";

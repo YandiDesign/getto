@@ -63,6 +63,30 @@ async function setStatus(status) {
   return status;
 }
 
+// Badge toolbar: jumlah link yang berhasil dikirim (di-reset saat popup dibuka).
+async function updateBadge(delta) {
+  try {
+    const cfg = await chrome.storage.local.get({ gettoBadge: 0 });
+    const next = Math.min(99, Number(cfg.gettoBadge || 0) + delta);
+    await chrome.storage.local.set({ gettoBadge: next });
+    await chrome.action.setBadgeText({ text: next > 0 ? String(next) : "" });
+    await chrome.action.setBadgeBackgroundColor({ color: "#1f6feb" });
+  } catch {}
+}
+
+async function fetchStatus() {
+  const token = await getToken();
+  if (!token) return { ok: false, error: "token belum tersedia" };
+  try {
+    const r = await httpGet("/status", token);
+    const active = Number(r.active || 0) + Number(r.queued || 0);
+    await chrome.action.setBadgeText({ text: active > 0 ? String(Math.min(99, active)) : "" });
+    return { ok: true, ...r };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
 // ---------- jalur HTTP lokal (butuh token dari native hello) ----------
 async function httpSend(path, payload, token) {
   const ctrl = new AbortController();
@@ -81,6 +105,21 @@ async function httpSend(path, payload, token) {
       err.status = res.status;
       throw err;
     }
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function httpGet(path, token) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 5000);
+  try {
+    const res = await fetch(LOCAL_HTTP + path, {
+      headers: token ? { "X-Getto-Token": token } : {},
+      signal: ctrl.signal
+    });
+    if (!res.ok) throw new Error("http " + res.status);
     return await res.json();
   } finally {
     clearTimeout(timer);
@@ -208,7 +247,7 @@ async function getCookies(url) {
   } catch { return ""; }
 }
 
-async function sendToGetto(url, tab, passedProfile) {
+async function sendToGetto(url, tab, passedProfile, extraUrls) {
   const enabled = await chrome.storage.sync.get({ gettoEnabled: true })
     .then((c) => c.gettoEnabled !== false).catch(() => true);
   if (!enabled) return { ok: false, message: "Getto nonaktif" };
@@ -217,8 +256,9 @@ async function sendToGetto(url, tab, passedProfile) {
     browserProfile(passedProfile).catch(() => ({ hints: {} }))
   ]);
   const hintsCount = Object.keys(profile.hints || {}).length;
-  const payload = { action: "add", url, cookies, referer: tab?.url || "", profile };
-  const idInfo = (cookies ? " [+cookies]" : "") + (hintsCount ? " [+" + hintsCount + " hints]" : "");
+  const payload = { action: "add", url, urls: extraUrls || [], cookies, referer: tab?.url || "", profile };
+  const idInfo = (cookies ? " [+cookies]" : "") + (hintsCount ? " [+" + hintsCount + " hints]" : "")
+    + (extraUrls && extraUrls.length ? " [+" + extraUrls.length + " links]" : "");
 
   // 1) hello native → token → HTTP POST /add dengan X-Getto-Token.
   let token = await getToken();
@@ -245,6 +285,7 @@ async function sendToGetto(url, tab, passedProfile) {
     }
     if (resp && resp.ok !== false) {
       logEvent("http-ok", url + idInfo);
+      await updateBadge(Number(resp.count) || 1);
       return { ...resp, transport: "http", cookiesSent: !!cookies, hintsSent: hintsCount };
     }
     if (resp) logEvent("http-error", resp.message || "http gagal");
@@ -374,6 +415,13 @@ chrome.downloads.onCreated.addListener(async (item) => {
   await handoffTakeover(item, tabs[0]);
 });
 
+// Shortcut keyboard: kirim halaman aktif tanpa membuka popup.
+chrome.commands.onCommand.addListener(async (command) => {
+  if (command !== "send-page") return;
+  const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
+  if (tabs[0]) await sendToGetto(tabs[0].url || "", tabs[0]);
+});
+
 // Dipanggil popup.js: kirim tab / URL, profil browser, dan status koneksi.
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === "save-profile") {
@@ -396,6 +444,29 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg?.type === "ping-host") {
     checkConnection().then(sendResponse);
+    return true;
+  }
+  if (msg?.type === "status") {
+    fetchStatus().then(sendResponse);
+    return true;
+  }
+  if (msg?.type === "reset-badge") {
+    chrome.storage.local.set({ gettoBadge: 0 })
+      .then(() => chrome.action.setBadgeText({ text: "" }))
+      .then(() => sendResponse({ ok: true }));
+    return true;
+  }
+  if (msg?.type === "send-all") {
+    chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(async (tabs) => {
+      const tab = tabs && tabs[0];
+      if (!tab) { sendResponse({ ok: false, message: "Tidak ada tab aktif" }); return; }
+      let links = [];
+      try { links = (await chrome.tabs.sendMessage(tab.id, { type: "page-links" })) || []; } catch {}
+      links = [...new Set(links.filter((u) => /^https?:\/\//i.test(u)))].slice(0, 200);
+      if (!links.length) { sendResponse({ ok: false, message: "Tidak ada link di halaman ini" }); return; }
+      const result = await sendToGetto(links[0], tab, msg.profile, links.slice(1));
+      sendResponse({ ...result, count: links.length });
+    }).catch((e) => sendResponse({ ok: false, message: String(e) }));
     return true;
   }
   if (msg?.type === "open-sheet") {

@@ -27,7 +27,9 @@ struct GettoApp: App {
                 ZStack {
                     if detailVisible { AppBackground() }
                     if detailVisible {
-                        DetailPanel(item: queue.items.first(where: { $0.id == listVM.selectedId }), queue: queue, showAdd: $showAdd)
+                        DetailPanel(item: queue.items.first(where: { $0.id == listVM.selectedId })
+                                        ?? queue.history.first(where: { $0.id == listVM.selectedId }),
+                                    queue: queue, showAdd: $showAdd)
                             .navigationSplitViewColumnWidth(min: 280, ideal: 340, max: 420)
                     }
                 }

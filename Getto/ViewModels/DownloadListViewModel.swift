@@ -9,6 +9,7 @@ enum SortOrder: String, CaseIterable {
     case za
     case biggest
     case smallest
+    case priority
 
     var label: String {
         switch self {
@@ -18,6 +19,7 @@ enum SortOrder: String, CaseIterable {
         case .za: return "Z–A"
         case .biggest: return NSLocalizedString("sort.biggest", value: "Ukuran terbesar", comment: "")
         case .smallest: return NSLocalizedString("sort.smallest", value: "Ukuran terkecil", comment: "")
+        case .priority: return NSLocalizedString("sort.priority", value: "Prioritas", comment: "")
         }
     }
 }
@@ -89,7 +91,7 @@ final class DownloadListViewModel: ObservableObject {
     func filtered(_ items: [DownloadItem]) -> [DownloadItem] {
         var list = items
         switch selection {
-        case .all: break
+        case .all, .history: break
         case .active: list = list.filter { $0.status == .downloading }
         case .queued: list = list.filter { $0.status == .queued || $0.status == .paused }
         case .completed: list = list.filter { $0.status == .completed }
@@ -124,6 +126,11 @@ final class DownloadListViewModel: ObservableObject {
             return list.sorted { effectiveSize($0) > effectiveSize($1) }
         case .smallest:
             return list.sorted { effectiveSize($0) < effectiveSize($1) }
+        case .priority:
+            return list.sorted {
+                if $0.priority != $1.priority { return $0.priority < $1.priority }
+                return $0.createdAt > $1.createdAt
+            }
         }
     }
 
@@ -138,6 +145,7 @@ final class DownloadListViewModel: ObservableObject {
     func title() -> String {
         switch selection {
         case .all: return NSLocalizedString("sidebar.all", value: "Semua Unduhan", comment: "")
+        case .history: return NSLocalizedString("sidebar.history", value: "Riwayat", comment: "")
         case .active: return NSLocalizedString("sidebar.active", value: "Sedang Berjalan", comment: "")
         case .queued: return NSLocalizedString("sidebar.queued", value: "Antre", comment: "")
         case .completed: return NSLocalizedString("sidebar.done", value: "Selesai", comment: "")

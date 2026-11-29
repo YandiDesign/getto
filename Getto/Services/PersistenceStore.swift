@@ -1,9 +1,19 @@
 import Foundation
 
+/// Kontrak penyimpanan agar QueueManager bisa diuji dengan store palsu.
+protocol PersistenceStoring: AnyObject {
+    func saveQueue(_ items: [DownloadItem])
+    func loadQueue() -> [DownloadItem]
+    func saveHistory(_ items: [DownloadItem])
+    func loadHistory() -> [DownloadItem]
+    func saveSettings(_ settings: AppSettings)
+    func loadSettings() -> AppSettings
+}
+
 /// Penyimpanan state ke disk (JSON di Application Support) agar antrean
 /// dan progres pulih setelah aplikasi ditutup/dibuka lagi.
 /// File ditulis 0600; rahasia disimpan di Keychain, bukan di JSON.
-final class PersistenceStore {
+final class PersistenceStore: PersistenceStoring {
     static let shared = PersistenceStore()
 
     private var baseURL: URL {
@@ -11,10 +21,13 @@ final class PersistenceStore {
             .appendingPathComponent("Getto", isDirectory: true)
     }
     private var queueURL: URL { baseURL.appendingPathComponent("queue.json") }
+    private var historyURL: URL { baseURL.appendingPathComponent("history.json") }
     private var settingsURL: URL { baseURL.appendingPathComponent("settings.json") }
 
     /// Kunci header yang tidak boleh ditulis ke JSON.
     private static let secretHeaderKeys: Set<String> = ["cookie", "authorization", "proxy-authorization"]
+    /// Hindari menulis Keychain berulang kali tiap 2 detik saat progres video.
+    private var lastItemSecrets: [UUID: [String: String]] = [:]
 
     private init() {
         try? FileManager.default.createDirectory(at: baseURL, withIntermediateDirectories: true)
@@ -24,7 +37,29 @@ final class PersistenceStore {
 
     func saveQueue(_ items: [DownloadItem]) {
         do {
-            let data = try JSONEncoder().encode(items)
+            // Pindahkan Cookie/Authorization per-item ke Keychain sebelum encode.
+            var diskItems: [DownloadItem] = []
+            diskItems.reserveCapacity(items.count)
+            var nextSecrets: [UUID: [String: String]] = [:]
+            for var item in items {
+                let secrets = item.headers.filter { Self.secretHeaderKeys.contains($0.key.lowercased()) }
+                if !secrets.isEmpty {
+                    nextSecrets[item.id] = secrets
+                    for key in secrets.keys { item.headers.removeValue(forKey: key) }
+                    if lastItemSecrets[item.id] != secrets {
+                        KeychainStore.setItemHeaders(secrets, for: item.id)
+                    }
+                } else if lastItemSecrets[item.id] != nil {
+                    KeychainStore.deleteItemHeaders(for: item.id)
+                }
+                diskItems.append(item)
+            }
+            // Bersihkan entri Keychain untuk item yang sudah dihapus.
+            for id in lastItemSecrets.keys where nextSecrets[id] == nil {
+                KeychainStore.deleteItemHeaders(for: id)
+            }
+            lastItemSecrets = nextSecrets
+            let data = try JSONEncoder().encode(diskItems)
             try writeSecure(data, to: queueURL)
         } catch {
             Logger.log("saveQueue gagal: \(error)")
@@ -53,10 +88,32 @@ final class PersistenceStore {
         return normalized(items)
     }
 
+    // MARK: - History (arsip unduhan selesai, terpisah dari antrean aktif)
+
+    func saveHistory(_ items: [DownloadItem]) {
+        do {
+            let data = try JSONEncoder().encode(items)
+            try writeSecure(data, to: historyURL)
+        } catch {
+            Logger.log("saveHistory gagal: \(error)")
+        }
+    }
+
+    func loadHistory() -> [DownloadItem] {
+        guard let data = try? Data(contentsOf: historyURL),
+              let items = try? JSONDecoder().decode([DownloadItem].self, from: data) else { return [] }
+        return normalized(items)
+    }
+
     private func normalized(_ items: [DownloadItem]) -> [DownloadItem] {
         items.map { item in
             var it = item
             if it.status == .downloading { it.status = .queued }
+            let secrets = KeychainStore.itemHeaders(for: it.id)
+            if !secrets.isEmpty {
+                it.headers.merge(secrets) { _, new in new }
+                lastItemSecrets[it.id] = secrets
+            }
             return it
         }
     }

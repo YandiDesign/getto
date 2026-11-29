@@ -1,10 +1,12 @@
 import Foundation
+import CryptoKit
 
 /// Protokol umum agar mesin unduh bisa diganti tanpa mengubah UI.
 protocol DownloadEngine: AnyObject {
     /// Tambah unduhan baru, kembalikan ID internal engine (mis. aria2 gid).
     /// headers: header HTTP kustom (Cookie/Referer dari browser, auth, dsb).
-    func add(urlString: String, fileName: String, destinationDirectory: String, segments: Int, headers: [String: String]) async throws -> String
+    func add(urlString: String, fileName: String, destinationDirectory: String, segments: Int,
+             headers: [String: String], checksum: ExpectedChecksum?) async throws -> String
     func pause(engineId: String) async throws
     func resume(engineId: String) async throws
     func cancel(engineId: String) async throws
@@ -193,4 +195,78 @@ func sanitizedHeaderValue(_ value: String) -> String {
 func sanitizedHeaderKey(_ key: String) -> String? {
     let k = key.trimmingCharacters(in: .whitespaces)
     return isValidHTTPHeaderKey(k) ? k : nil
+}
+
+// MARK: - Verifikasi checksum & ruang disk
+
+enum ChecksumAlgorithm: String, Codable, CaseIterable {
+    case md5
+    case sha256
+}
+
+/// Checksum yang diharapkan. Bisa ditulis `md5:abc…`, `sha256:abc…`,
+/// atau hex polos (32 digit → MD5, 64 digit → SHA-256).
+struct ExpectedChecksum: Codable, Hashable {
+    var algorithm: ChecksumAlgorithm
+    var hex: String
+
+    /// Format nilai opsi `--checksum` aria2: `SHA-256=<hex>` / `MD5=<hex>`.
+    var aria2Value: String {
+        let name = algorithm == .sha256 ? "SHA-256" : "MD5"
+        return "\(name)=\(hex.lowercased())"
+    }
+
+    static func parse(_ raw: String?) -> ExpectedChecksum? {
+        guard let text = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        let lower = text.lowercased()
+        let hexChars = CharacterSet(charactersIn: "0123456789abcdefABCDEF")
+        var algorithm: ChecksumAlgorithm?
+        var hex = text
+        if lower.hasPrefix("sha256:") || lower.hasPrefix("sha-256:") {
+            algorithm = .sha256
+            hex = String(text.dropFirst(lower.hasPrefix("sha256:") ? 7 : 8))
+        } else if lower.hasPrefix("md5:") {
+            algorithm = .md5
+            hex = String(text.dropFirst(4))
+        } else {
+            algorithm = text.count == 32 ? .md5 : (text.count == 64 ? .sha256 : nil)
+        }
+        guard let algo = algorithm,
+              !hex.isEmpty,
+              hex.unicodeScalars.allSatisfy({ hexChars.contains($0) }) else { return nil }
+        return ExpectedChecksum(algorithm: algo, hex: hex.lowercased())
+    }
+}
+
+/// Hitung checksum file secara streaming (tanpa memuat seluruh file ke memori).
+func fileChecksum(path: String, algorithm: ChecksumAlgorithm) -> String? {
+    guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+    defer { try? handle.close() }
+    switch algorithm {
+    case .md5:
+        var hash = Insecure.MD5()
+        while let chunk = try? handle.read(upToCount: 1024 * 1024), !chunk.isEmpty {
+            hash.update(data: chunk)
+        }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    case .sha256:
+        var hash = SHA256()
+        while let chunk = try? handle.read(upToCount: 1024 * 1024), !chunk.isEmpty {
+            hash.update(data: chunk)
+        }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// Ruang kosong (byte) pada volume tempat path berada.
+func availableDiskSpace(atPath path: String) -> Int64 {
+    let url = URL(fileURLWithPath: path)
+    let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+    return Int64(values?.volumeAvailableCapacityForImportantUsage ?? 0)
+}
+
+/// Murni: apakah ruang tersedia cukup untuk ukuran unduhan (plus 5% margin)?
+func hasEnoughDiskSpace(available: Int64, required: Int64) -> Bool {
+    guard required > 0 else { return true }
+    return available >= Int64(Double(required) * 1.05)
 }

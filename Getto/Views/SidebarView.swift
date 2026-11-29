@@ -11,6 +11,7 @@ struct SidebarView: View {
 
     private let library: [(SidebarSelection, String, String)] = [
         (.all, "arrow.down.circle", NSLocalizedString("sidebar.all", value: "Semua Unduhan", comment: "")),
+        (.history, "clock.arrow.circlepath", NSLocalizedString("sidebar.history", value: "Riwayat", comment: "")),
         (.active, "clock", NSLocalizedString("sidebar.active", value: "Sedang Berjalan", comment: "")),
         (.queued, "tray.and.arrow.down", NSLocalizedString("sidebar.queued", value: "Dalam Antrean", comment: "")),
         (.completed, "checkmark.circle", NSLocalizedString("sidebar.done", value: "Selesai", comment: "")),
@@ -101,6 +102,7 @@ struct SidebarView: View {
     private func count(for sel: SidebarSelection) -> Int {
         switch sel {
         case .all: return queue.items.count
+        case .history: return queue.history.count
         case .active: return queue.items.filter { $0.status == .downloading }.count
         case .completed: return queue.items.filter { $0.status == .completed }.count
         case .torrents: return queue.items.filter { $0.isTorrent }.count

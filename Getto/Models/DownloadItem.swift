@@ -20,6 +20,7 @@ enum DownloadKind: String, Codable {
 
 enum SidebarSelection: String, Hashable, CaseIterable {
     case all
+    case history
     case active
     case queued
     case completed
@@ -69,6 +70,10 @@ struct DownloadItem: Identifiable, Codable, Hashable {
     /// Header HTTP kustom per item (Cookie dari browser, Referer, auth, dsb).
     /// Disimpan di antrean agar tetap dipakai setelah restart.
     var headers: [String: String] = [:]
+    /// Checksum yang diharapkan (`md5:…` / `sha256:…`). Diverekasi pasca unduh.
+    var expectedChecksum: String?
+    /// Prioritas antrean: 0 = tinggi, 1 = normal, 2 = rendah.
+    var priority: Int = 1
 
     // Decoding toleran: antrean lama tanpa field baru tetap terbaca.
     init(urlString: String, fileName: String, destinationPath: String,
@@ -108,6 +113,8 @@ struct DownloadItem: Identifiable, Codable, Hashable {
         startAt = try c.decodeIfPresent(Date.self, forKey: .startAt)
         mediaOptions = try c.decodeIfPresent(MediaOptions.self, forKey: .mediaOptions)
         headers = try c.decodeIfPresent([String: String].self, forKey: .headers) ?? [:]
+        expectedChecksum = try c.decodeIfPresent(String.self, forKey: .expectedChecksum)
+        priority = try c.decodeIfPresent(Int.self, forKey: .priority) ?? 1
     }
 
     var progress: Double {

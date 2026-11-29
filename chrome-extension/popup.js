@@ -106,6 +106,25 @@ chrome.runtime.sendMessage({ type: "ping-host" }, (r) => {
   if (!r.ok) toast("Getto belum terhubung — pengiriman lewat cadangan.", "err");
 });
 
+// Ringkasan antrean + badge toolbar.
+const queueStat = document.getElementById("queueStat");
+chrome.runtime.sendMessage({ type: "status" }, (r) => {
+  if (chrome.runtime.lastError || !r || !r.ok) { queueStat.textContent = ""; return; }
+  queueStat.textContent = `Aktif ${r.active || 0} • Antre ${r.queued || 0} • Selesai ${r.completed || 0} • Riwayat ${r.history || 0}`;
+  chrome.runtime.sendMessage({ type: "reset-badge" }, () => void chrome.runtime.lastError);
+});
+
+// Kirim semua link http(s) di halaman (maks 200, dedupe di background).
+document.getElementById("sendAllBtn").onclick = () => {
+  if (!guardEnabled()) return;
+  toast("Mengirim semua link…", "");
+  chrome.runtime.sendMessage({ type: "send-all", profile: currentProfile }, (r) => {
+    if (chrome.runtime.lastError || !r) { toast("Gagal mengirim link", "err"); return; }
+    if (!r.ok) { toast(r.message || "Tidak ada link", "err"); return; }
+    toast(`Terkirim ${r.count || 1} link ke Getto ✓`, "ok");
+  });
+};
+
 // ---------- daftar media ----------
 function extOf(u) {
   try {
