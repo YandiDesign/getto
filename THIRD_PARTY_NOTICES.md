@@ -103,6 +103,19 @@ Source = source upstream persis pada versi yang dipakai + konfigurasi build
 sumber di atas, rilis binary Getto harus menyertakan file ini
 (`THIRD_PARTY_NOTICES.md` + folder `licenses/`) di dalam DMG.
 
+Sebagai pelengkap untuk pemenuhan GPL-2 §3(b)/§3(c), Getto juga memberikan
+**penawaran tertulis** berikut kepada siapa pun yang menerima distribusi biner:
+
+> Selama 3 (tiga) tahun sejak tanggal rilis, Getto akan menyediakan salinan
+> lengkap Corresponding Source untuk aria2c dan ffmpeg—pada versi yang tercantum
+> di tabel di atas—baik dengan menyertakan source together dengan biner, maupun
+> melalui permintaan tertulis yang dikirim ke pemelihara proyek. Biaya yang
+> dikenakan hanya untuk media fisik dan pengiriman. Permintaan dapat diajukan
+> melalui halaman proyek tempat distribusi Getto diperoleh.
+
+Penawaran ini berlaku untuk setiap rilis dan tidak membatasi hak pengguna
+untuk memperoleh source dari upstream secara langsung.
+
 ---
 
 ## 5. Lisensi kode Getto sendiri

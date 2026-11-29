@@ -11,6 +11,29 @@ terunduh**, dengan tampilan dan perilaku khas aplikasi bawaan Apple.
 
 ---
 
+## Pembaruan terbaru (Sprint 0–4)
+
+- **Keandalan:** header HTTP di-kanonicalisasi (cookie/auth tidak lagi dobel),
+  retry tidak menyisakan gid aria2 lama, torrent `seeding` pulih setelah restart,
+  yt-dlp punya watchdog (idle 180 s / maks 6 jam), aria2 memakai port bebas dari
+  OS dan memvalidasi identitas sebelum mengirim token.
+- **Keamanan:** ekstraksi arsip kini menolak `..`, path absolut, dan symlink;
+  checksum gagal-baca tidak lagi menghapus file valid; token bisa dirotasi;
+  server loopback memvalidasi `Host`, `Origin`, token constant-time, dan rate
+  limit; log menyamarkan cookie ganda, userinfo URL, dan kontrol nama file.
+- **Antarmuka:** toolbar jendela yang sebenarnya, `.searchable` + panel filter
+  lanjutan (situs/tanggal/ukuran), mode **Table** sebagai layout ketiga, Undo
+  native (`⌘Z`) untuk semua jalur hapus, panel **Jadwal & Batas** di detail,
+  aksesibilitas keyboard/VoiceOver serta Dynamic Type yang diperbaiki.
+- **Browser:** prioritas dari popup kini benar-benar berpengaruh (0 = tinggi),
+  "Semua" bekerja di situs mana pun, klik kanan video mengirim URL medianya,
+  multi-paste di popup, diagnosis koneksi, health check tiap 5 menit, takeover
+  tanpa dialog "open with", serta background Firefox yang benar-benar aktif.
+- **Tooling:** helper ditandatangani semua dan diverifikasi via hash, skema test
+  diperbaiki, CI memblokir bila test < 44, notarisasi memakai keychain profile.
+
+---
+
 ## Tangkapan layar
 
 <div align="center">
@@ -36,6 +59,7 @@ terunduh**, dengan tampilan dan perilaku khas aplikasi bawaan Apple.
 
 ## Daftar Isi
 
+- [Pembaruan terbaru](#pembaruan-terbaru-sprint-04)
 - [Tangkapan layar](#tangkapan-layar)
 - [Fitur utama](#fitur-utama)
 - [Cara memakai](#cara-memakai)
@@ -422,24 +446,37 @@ scripts/          # fetch-binaries.sh, build.sh, make-dmg.sh, notarize.sh
 .github/workflows/ # ci.yml (push + pull request)
 ```
 
-- Protokol `DownloadEngine` memisahkan UI dari mesin unduh.
+- Protokol `DownloadEngine` memisahkan UI dari mesin HTTP/FTP/torrent;
+  `MediaEngine` memakai siklus proses yt-dlp yang dijalankan lewat
+  `EngineProcessManager` (progres streaming + watchdog), bukan RPC.
 - Satu mesin `aria2c` via JSON-RPC untuk HTTP/FTP/Torrent/magnet
   (alternatif libtorrent ditolak karena butuh wrapper C++).
 - `MediaEngine` membungkus yt-dlp + ffmpeg (pratinjau, kualitas, playlist,
   subtitle, limit-rate, embed metadata).
 - State JSON di `~/Library/Application Support/Getto/` (antrean pulih
   setelah restart); debug via menu Bantuan → Tampilkan Log.
-- Keamanan: HTTP server hanya di **loopback** `127.0.0.1:17842` dan
-  dilindungi token dari native messaging (header `X-Getto-Token`); rahasia
-  disimpan di **Keychain**; log otomatis **diredaksi**.
-- Unit test: `GettoTests/GettoCoreTests.swift` (44 test) memakai
-  `@testable import Getto`, mencakup sanitasi header, normalisasi Google Drive,
-  checksum, bandwidth scheduler (termasuk lintas tengah malam), validasi ID
-  ekstensi, filter skema URL, sanitasi riwayat, status takeover, retry, dan
-  template nama file. File sementara test dibuat di direktori unik di bawah
+- Keamanan: HTTP server hanya di **loopback** `127.0.0.1:17842`, memvalidasi
+  `Host` dan `Origin`, dilindungi token 256-bit dari native messaging (header
+  `X-Getto-Token`, perbandingan constant-time, rate limit 24 req/10 detik).
+  Cookie dan kredensial HTTP disimpan di **Keychain**; token koneksi disimpan
+  dalam file mode `0600` yang di-*lock* lintas-proses (`flock`) dan selalu
+  di-`fchmod` saat dibaca (bisa dirotasi lewat `/rotate-token`). Log otomatis
+  **diredaksi** (query URL, userinfo, cookie ganda, dan header sensitif).
+- Unit test: **54 test** di `GettoTests/GettoCoreTests.swift` (44) dan
+  `GettoSecurityTests.swift` (10) memakai `@testable import Getto`, mencakup
+  sanitasi/kanonicalisasi header, redaksi log (cookie ganda & userinfo URL),
+  normalisasi Google Drive, checksum (termasuk penolakan hex pendek), bandwidth
+  scheduler (lintas tengah malam), validasi ID ekstensi, filter skema URL,
+  sanitasi riwayat dan nama file, status takeover, retry, dan template nama
+  file. Ekstensi memiliki **15 test Node** dengan mock `chrome.*` untuk
+  `sendToGetto`, payload `/add`, `srcUrl`, takeover 404, dan diagnosis.
+  File sementara test dibuat di direktori unik di bawah
   `~/tmp/scratch/getto-tests/` dan dibersihkan setelah tiap test. Jalankan lewat
   `xcodebuild -project Getto.xcodeproj -scheme GettoTests -configuration Debug
-  test` (atau `⌘U` di Xcode).
+  test` (atau `⌘U` di Xcode) dan `npm test` di folder `chrome-extension/`.
+- `scripts/verify-helpers.sh` memverifikasi ke-26 helper (hash + codesign +
+  universal `yt-dlp`); `scripts/build.sh` menjalankannya otomatis sebelum build
+  dan memverifikasi `lipo -archs` pada `Getto` dan `GettoNativeHost`.
 - State `QueueManager` diisolasi penuh ke `@MainActor`; helper murni bersifat
   `nonisolated`. Penyimpanan dapat disuntik via protokol `PersistenceStoring`.
 - Lihat rencana awal di `prompt.md`.

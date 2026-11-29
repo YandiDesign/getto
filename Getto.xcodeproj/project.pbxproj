@@ -28,6 +28,7 @@
 		700000000000000000000045 /* URLRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800000000000000000000045 /* URLRouter.swift */; };
 		700000000000000000000046 /* GettoToken.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800000000000000000000046 /* GettoToken.swift */; };
 		700000000000000000000047 /* GettoIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800000000000000000000047 /* GettoIntents.swift */; };
+		70000000000000000000004B /* ArchiveExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80000000000000000000004B /* ArchiveExtractor.swift */; };
 		700000000000000000000030 /* QuickLookService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800000000000000000000035 /* QuickLookService.swift */; };
 		700000000000000000000033 /* LocalHTTPServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800000000000000000000037 /* LocalHTTPServer.swift */; };
 		700000000000000000000017 /* SidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800000000000000000000017 /* SidebarView.swift */; };
@@ -50,6 +51,7 @@
 		700000000000000000000042 /* THIRD_PARTY_NOTICES.md in Resources */ = {isa = PBXBuildFile; fileRef = 800000000000000000000042 /* THIRD_PARTY_NOTICES.md */; };
 		900000000000000000000012 /* QuickLookUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 900000000000000000000011 /* QuickLookUI.framework */; };
 		700000000000000000000048 /* GettoCoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800000000000000000000048 /* GettoCoreTests.swift */; };
+		70000000000000000000004A /* GettoSecurityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80000000000000000000004A /* GettoSecurityTests.swift */; };
 		900000000000000000000014 /* XCTest.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 900000000000000000000013 /* XCTest.framework */; };
 /* End PBXBuildFile section */
 
@@ -79,6 +81,7 @@
 		800000000000000000000045 /* URLRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = URLRouter.swift; sourceTree = "<group>"; };
 		800000000000000000000046 /* GettoToken.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GettoToken.swift; sourceTree = "<group>"; };
 		800000000000000000000047 /* GettoIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GettoIntents.swift; sourceTree = "<group>"; };
+		80000000000000000000004B /* ArchiveExtractor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveExtractor.swift; sourceTree = "<group>"; };
 		800000000000000000000017 /* SidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarView.swift; sourceTree = "<group>"; };
 		800000000000000000000018 /* DownloadListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadListView.swift; sourceTree = "<group>"; };
 		800000000000000000000019 /* DetailPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DetailPanel.swift; sourceTree = "<group>"; };
@@ -104,6 +107,7 @@
 		800000000000000000000034 /* GettoNativeHost */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = GettoNativeHost; sourceTree = BUILT_PRODUCTS_DIR; };
 		900000000000000000000011 /* QuickLookUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = QuickLookUI.framework; path = System/Library/Frameworks/QuickLookUI.framework; sourceTree = SDKROOT; };
 		800000000000000000000048 /* GettoCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GettoCoreTests.swift; sourceTree = "<group>"; };
+		80000000000000000000004A /* GettoSecurityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GettoSecurityTests.swift; sourceTree = "<group>"; };
 		800000000000000000000049 /* GettoTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = GettoTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		900000000000000000000013 /* XCTest.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = XCTest.framework; path = System/Library/Frameworks/XCTest.framework; sourceTree = SDKROOT; };
 /* End PBXFileReference section */
@@ -203,6 +207,7 @@
 				800000000000000000000044 /* LoginItemManager.swift */,
 				800000000000000000000045 /* URLRouter.swift */,
 				800000000000000000000046 /* GettoToken.swift */,
+				80000000000000000000004B /* ArchiveExtractor.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -263,6 +268,7 @@
 			isa = PBXGroup;
 			children = (
 				800000000000000000000048 /* GettoCoreTests.swift */,
+				80000000000000000000004A /* GettoSecurityTests.swift */,
 			);
 			path = GettoTests;
 			sourceTree = "<group>";
@@ -417,6 +423,7 @@
 				700000000000000000000045 /* URLRouter.swift in Sources */,
 				700000000000000000000046 /* GettoToken.swift in Sources */,
 				700000000000000000000047 /* GettoIntents.swift in Sources */,
+				70000000000000000000004B /* ArchiveExtractor.swift in Sources */,
 				700000000000000000000017 /* SidebarView.swift in Sources */,
 				700000000000000000000018 /* DownloadListView.swift in Sources */,
 				700000000000000000000019 /* DetailPanel.swift in Sources */,
@@ -444,6 +451,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				700000000000000000000048 /* GettoCoreTests.swift in Sources */,
+				70000000000000000000004A /* GettoSecurityTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -28,7 +28,7 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "200000000000000000000013"
+               BlueprintIdentifier = "300000000000000000000003"
                BuildableName = "GettoTests.xctest"
                BlueprintName = "GettoTests"
                ReferencedContainer = "container:Getto.xcodeproj">
@@ -46,7 +46,7 @@
             skipped = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "200000000000000000000013"
+               BlueprintIdentifier = "300000000000000000000003"
                BuildableName = "GettoTests.xctest"
                BlueprintName = "GettoTests"
                ReferencedContainer = "container:Getto.xcodeproj">
@@ -67,7 +67,7 @@
       <MacroExpansion>
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "200000000000000000000013"
+            BlueprintIdentifier = "300000000000000000000003"
             BuildableName = "GettoTests.xctest"
             BlueprintName = "GettoTests"
             ReferencedContainer = "container:Getto.xcodeproj">

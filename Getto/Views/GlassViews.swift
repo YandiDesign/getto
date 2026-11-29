@@ -1,5 +1,28 @@
 import SwiftUI
 
+// MARK: - Font semantik (Dynamic Type)
+
+/// Pemetaan ukuran lama ke `Font.TextStyle` supaya teks mengikuti
+/// preferensi Dynamic Type pengguna alih-alih ukuran point tetap.
+func gettoFont(_ size: CGFloat,
+               weight: Font.Weight = .regular,
+               design: Font.Design = .default) -> Font {
+    let style: Font.TextStyle
+    switch size {
+    case ..<11: style = .caption2
+    case ..<12: style = .caption
+    case ..<13: style = .footnote
+    case ..<14: style = .subheadline
+    case ..<16: style = .body
+    case ..<19: style = .headline
+    case ..<23: style = .title3
+    case ..<28: style = .title2
+    case ..<36: style = .title
+    default: style = .largeTitle
+    }
+    return Font.system(style, design: design).weight(weight)
+}
+
 // MARK: - Format angka (dipakai lintas view)
 
 func formatBytes(_ n: Int64) -> String {
@@ -133,6 +156,7 @@ struct GlassIconButton: View {
         .contentShape(Circle())
         .help(help + (active ? " (\(NSLocalizedString("common.active", value: "active", comment: "Suffix pada tooltip tombol aktif")))" : ""))
         .accessibilityLabel(help)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 }
 
@@ -181,6 +205,7 @@ struct FileTile: View {
 struct CapsuleProgressBar: View {
     var progress: Double
     var height: CGFloat = 6
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { geo in
@@ -192,10 +217,12 @@ struct CapsuleProgressBar: View {
                     .fill(Color.white.gradient)
                     .frame(width: max(0, geo.size.width * min(1, max(0, progress))), height: height)
                     .shadow(color: .white.opacity(0.5), radius: 3)
-                    .animation(.easeInOut(duration: 0.4), value: progress)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: progress)
             }
         }
         .frame(height: height)
+        .accessibilityLabel(NSLocalizedString("detail.progress", value: "Progres", comment: ""))
+        .accessibilityValue(String(format: "%.0f%%", progress * 100))
     }
 }
 
@@ -330,19 +357,32 @@ extension View {
     }
 }
 
-// MARK: - Focus ring tombol kustom
+// MARK: - Focus ring tombol kustom (nyata, bukan no-op)
 
-/// Tombol kustom di app ini memakai `.buttonStyle(.plain)` yang sudah
-/// menandai statusnya sendiri lewat warna/border; ring abu-abu bawaan
-/// tidak diperlukan. API `focusEffectDisabled()` baru tersedia di macOS 14,
-/// SDK proyek ini masih 13 — jadi jangan dipakai sebagai satu-satunya jalur.
-///
-/// PENTING: jangan pernah memakai `focusable(false)` di sini. Itu mengeluarkan
-/// semua tombol dari navigasi Tab / Full Keyboard Access. Semua pemanggil
-/// sudah `.buttonStyle(.plain)`, yang pada macOS 13 tidak menggambar ring
-/// abu-abu tebal, jadi tombol tetap bisa difokuskan dan dioperasikan.
+/// `ButtonStyleConfiguration.isFocused` tidak tersedia di SDK macOS 13,
+/// jadi status fokus dibaca dari `@Environment(\.isFocused)` di dalam style.
+/// Tombol TETAP bisa difokuskan (tidak memakai `focusable(false)`), tetapi
+/// kini mendapat ring aksen yang terlihat jelas saat navigasi Tab / Full
+/// Keyboard Access.
+struct FocusRingButtonStyle: ButtonStyle {
+    @Environment(\.isFocused) private var isFocused
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.accentColor.opacity(0.95), lineWidth: 2)
+                    .opacity(isFocused ? 1 : 0)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isFocused)
+            )
+    }
+}
+
 extension View {
+    /// Nama lama dipertahankan agar semua pemanggil tetap bekerja; kini
+    /// menggambar focus ring asli alih-alih menjadi no-op.
     func noFocusRing() -> some View {
-        self
+        buttonStyle(FocusRingButtonStyle())
     }
 }

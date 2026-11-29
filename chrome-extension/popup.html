@@ -129,6 +129,13 @@
   }
   .rule .tag.privacy { background: #e8e9f8; color: #4a4d86; }
   .versionwarn { display: block; color: #a33420; font-size: 10.5px; margin-top: 2px; }
+  .diagstage { display: flex; align-items: center; gap: 6px; font-size: 11.5px; padding: 3px 0; }
+  .diagstage .dot { width: 9px; height: 9px; border-radius: 50%; background: #c3d2e8; flex: none; }
+  .diagstage.ok .dot { background: #12803c; }
+  .diagstage.bad .dot { background: #a33420; }
+  .diagstage .dname { font-weight: 600; min-width: 46px; }
+  .diagstage .ddetail { color: #6b7d99; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #takeoverList .rule .host { max-width: 180px; }
   /* ---------- switch ---------- */
   .switch { position: relative; display: inline-block; width: 40px; height: 23px; flex: none; }
   .switch input { opacity: 0; width: 0; height: 0; }
@@ -259,8 +266,41 @@
     </div>
   </div>
 
+  <div class="card">
+    <div class="setrow setblock">
+      <b>Tempel banyak link</b>
+      <textarea id="pasteUrls" spellcheck="false" placeholder="https://contoh.com/a.mp4&#10;https://contoh.com/b.zip"></textarea>
+      <div class="ruleadd">
+        <button class="btn btn-outline" id="pasteClipboardBtn">📋 Dari clipboard</button>
+        <button class="btn btn-primary" id="sendPastedBtn">Kirim semua</button>
+      </div>
+      <small>Satu URL per baris (koma/spasi juga boleh). Maksimal 200 URL unik; cookie diambil dari tab aktif.</small>
+    </div>
+  </div>
+
+  <div class="card" id="takeoverCard">
+    <div class="rowhead">
+      <span class="tile">⏳</span>
+      <div class="txt"><b>Pengalihan berjalan</b><span>Unduhan yang sedang diserahkan ke Getto.</span></div>
+      <button class="btn btn-outline" id="refreshTakeoverBtn" style="padding:6px 9px;font-size:11px;">Segarkan</button>
+    </div>
+    <div id="takeoverList" style="margin-top:8px;"></div>
+  </div>
+
+  <div class="card" id="diagnoseCard">
+    <div class="rowhead">
+      <span class="tile">🩺</span>
+      <div class="txt"><b>Diagnosis koneksi</b><span>hello → token → ping → status, berurutan.</span></div>
+      <button class="btn btn-outline" id="diagnoseBtn" style="padding:6px 9px;font-size:11px;">Diagnose</button>
+    </div>
+    <div id="diagnoseResult" style="margin-top:8px;font-size:11.5px;"></div>
+    <div class="ruleadd">
+      <button class="btn btn-outline" id="copyIdGuideBtn">Salin ID &amp; petunjuk pasang ulang</button>
+    </div>
+  </div>
+
   <div class="footer">
-    <span>⚡ Didukung oleh <b>Getto</b></span>
+    <span>⚡ Didukung oleh <b>Getto</b> <span id="extVersion"></span></span>
     <span class="spacer"></span>
     <button class="osbadge" id="logBtn" style="cursor:pointer;border:1px solid rgba(28,43,74,0.10);font-size:10.5px;color:#42557a;">📋 Log</button>
     <span class="osbadge">🍎 macOS 13+</span>

@@ -32,34 +32,55 @@ private enum HostToken {
     static func readOrCreate() -> String {
         if let existing = read() { return existing }
         return withLockedFile { fd in
-            if let existing = read() { return existing }
+            if let existing = readLocked(fd) { return existing }
             let token = makeToken()
             write(token, to: fd)
             return token
         }
     }
 
+    /// Baca dengan flock bersama, konsisten dengan rotate() di aplikasi.
     static func read() -> String? {
-        guard let raw = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        withLockedFile(exclusive: false) { fd in readLocked(fd) }
+    }
+
+    private static func readLocked(_ fd: Int32) -> String? {
+        guard fd >= 0 else { return nil }
+        lseek(fd, 0, SEEK_SET)
+        var data = Data()
+        var chunk = [UInt8](repeating: 0, count: 256)
+        let chunkSize = chunk.count
+        while data.count <= 4096 {
+            let n = chunk.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, chunkSize) }
+            if n <= 0 { break }
+            data.append(contentsOf: chunk[..<n])
+        }
+        guard let raw = String(data: data, encoding: .utf8) else { return nil }
         let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard token.count == 64, token.allSatisfy({ $0.isHexDigit }) else { return nil }
         return token
     }
 
-    private static func withLockedFile<T>(_ body: (Int32) -> T) -> T {
+    private static func withLockedFile<T>(exclusive: Bool = true, _ body: (Int32) -> T) -> T {
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
-                                                  withIntermediateDirectories: true)
-        let fd = url.path.withCString { open($0, O_RDWR | O_CREAT, mode_t(0o600)) }
+                                                   withIntermediateDirectories: true)
+        let flags: Int32 = exclusive ? (O_RDWR | O_CREAT) : O_RDWR
+        let fd = url.path.withCString { open($0, flags, mode_t(0o600)) }
         guard fd >= 0 else { return body(-1) }
-        flock(fd, LOCK_EX)
-        defer { flock(fd, LOCK_UN); close(fd) }
+        // open() tidak memperbaiki izin file lama yang terlalu longgar.
+        fchmod(fd, mode_t(0o600))
+        let locked = flock(fd, exclusive ? LOCK_EX : LOCK_SH) == 0
+        defer {
+            if locked { flock(fd, LOCK_UN) }
+            close(fd)
+        }
+        guard locked else { return body(-1) }
         return body(fd)
     }
 
     private static func write(_ token: String, to fd: Int32) {
         guard fd >= 0 else {
-            try? token.write(to: url, atomically: true, encoding: .utf8)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            writeAtomically(token)
             return
         }
         let bytes = Array(token.utf8)
@@ -74,6 +95,42 @@ private enum HostToken {
             }
         }
         fchmod(fd, mode_t(0o600))
+    }
+
+    /// Fallback: file sementara 0600 sejak open (aman dari umask), lalu rename.
+    private static func writeAtomically(_ token: String) {
+        let dir = url.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let tempURL = dir.appendingPathComponent("http-token.\(UUID().uuidString).tmp")
+        let fd = tempURL.path.withCString {
+            open($0, O_WRONLY | O_CREAT | O_EXCL, mode_t(0o600))
+        }
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        fchmod(fd, mode_t(0o600))
+        let bytes = Array(token.utf8)
+        bytes.withUnsafeBytes { raw in
+            var sent = 0
+            while sent < bytes.count {
+                let n = Darwin.write(fd, raw.baseAddress!.advanced(by: sent), bytes.count - sent)
+                if n <= 0 { break }
+                sent += n
+            }
+        }
+        fsync(fd)
+
+        let fm = FileManager.default
+        if fm.fileExists(atPath: url.path) {
+            if (try? fm.replaceItemAt(url, withItemAt: tempURL,
+                                       backupItemName: nil, options: [])) == nil {
+                try? fm.removeItem(at: url)
+                try? fm.moveItem(at: tempURL, to: url)
+            }
+        } else {
+            try? fm.moveItem(at: tempURL, to: url)
+        }
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        try? fm.removeItem(at: tempURL)
     }
 
     private static func makeToken() -> String {
@@ -92,6 +149,18 @@ private enum Incoming {
     case malformed
 }
 
+/// Buang sisa payload yang sudah diumumkan tapi akan ditolak. Tanpa ini,
+/// byte berikutnya terbaca sebagai header panjang dan stream jadi desinkron.
+private func drainPayload(_ length: Int) {
+    var remaining = min(max(length, 0), 64 * 1024 * 1024)
+    let input = FileHandle.standardInput
+    while remaining > 0 {
+        let chunk = input.readData(ofLength: min(remaining, 64 * 1024))
+        if chunk.isEmpty { break }
+        remaining -= chunk.count
+    }
+}
+
 /// Pipe bisa mengembalikan lebih sedikit byte dari yang diminta — loop
 /// sampai panjang terpenuhi. JSON rusak dilewatkan (skip), bukan menghentikan
 /// host.
@@ -106,7 +175,10 @@ private func readMessage() -> Incoming {
         lenData.append(chunk)
     }
     let length = lenData.withUnsafeBytes { $0.load(as: UInt32.self).littleEndian }
-    guard length > 0 && length < 10 * 1024 * 1024 else { return .malformed }
+    guard length > 0 && length < 10 * 1024 * 1024 else {
+        drainPayload(Int(length))
+        return .malformed
+    }
 
     var payload = Data()
     while payload.count < Int(length) {
@@ -121,7 +193,18 @@ private func readMessage() -> Incoming {
 }
 
 private func writeMessage(_ dict: [String: Any]) {
-    guard let data = try? JSONSerialization.data(withJSONObject: dict) else { return }
+    let data: Data
+    do {
+        data = try JSONSerialization.data(withJSONObject: dict)
+    } catch {
+        // Jangan pernah diam-diam membuang balasan: browser akan menggantung.
+        FileHandle.standardError.write(Data("GettoNativeHost: gagal serialize respons: \(error)\n".utf8))
+        let fallback = Data(#"{"ok":false,"message":"gagal serialize respons"}"#.utf8)
+        var len = UInt32(fallback.count).littleEndian
+        FileHandle.standardOutput.write(Data(bytes: &len, count: 4))
+        FileHandle.standardOutput.write(fallback)
+        return
+    }
     var len = UInt32(data.count).littleEndian
     let header = Data(bytes: &len, count: 4)
     FileHandle.standardOutput.write(header)
@@ -174,7 +257,9 @@ private func openScheme(_ urlString: String) -> [String: Any] {
             sema.signal()
         }
         if sema.wait(timeout: .now() + 5) == .timedOut {
-            return ["ok": false, "message": "Getto tidak merespons"]
+            // LaunchServices sering tidak memanggil completion tepat waktu
+            // meski proses sudah diluncurkan. Jangan laporkan gagal palsu.
+            return ["ok": true, "message": "Dikirim ke Getto", "transport": "scheme"]
         }
         return ok
             ? ["ok": true, "message": "Dikirim ke Getto", "transport": "scheme"]
@@ -182,6 +267,19 @@ private func openScheme(_ urlString: String) -> [String: Any] {
     }
     workspace.open(url)
     return ["ok": true, "message": "Dikirim ke Getto", "transport": "scheme"]
+}
+
+/// Defense-in-depth: terima http(s) dengan host atau magnet. Manifest browser
+/// sudah membatasi pemanggil, tapi payload tetap divalidasi di sini.
+private func isAllowedIncomingURL(_ raw: String) -> Bool {
+    let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !t.isEmpty else { return false }
+    if t.lowercased().hasPrefix("magnet:?") { return true }
+    guard let url = URL(string: t),
+          let scheme = url.scheme?.lowercased(),
+          scheme == "http" || scheme == "https",
+          let host = url.host, !host.isEmpty else { return false }
+    return true
 }
 
 private func handleAdd(urlString: String, cookies: String?, referer: String?, profile: [String: Any]?) -> [String: Any] {
@@ -212,24 +310,32 @@ loop: while true {
         continue
     case .message(let msg):
         let action = msg["action"] as? String ?? "add"
+        guard ["ping", "hello", "add"].contains(action) else {
+            writeMessage(["ok": false, "message": "Aksi tidak dikenal: \(action)"])
+            continue
+        }
         if action == "ping" {
             writeMessage(["ok": true, "message": "pong", "version": appVersion])
             continue
         }
         if action == "hello" {
             // Ekstensi mengambil token di sini, lalu bisa POST langsung ke
-            // http://127.0.0.1:17842 dengan header X-Getto-Token.
+            // http://127.0.0.1:17842 dengan header X-Getto-Token. Token ini
+            // identik dengan milik aplikasi (file + lock yang sama).
             writeMessage(["ok": true, "token": HostToken.readOrCreate(), "version": appVersion])
             continue
         }
         if action == "add" {
             let url = msg["url"] as? String ?? msg["pageUrl"] as? String ?? ""
+            guard isAllowedIncomingURL(url) else {
+                writeMessage(["ok": false, "message": "URL tidak valid"])
+                continue
+            }
             writeMessage(handleAdd(urlString: url,
                                    cookies: msg["cookies"] as? String,
                                    referer: msg["referer"] as? String,
                                    profile: msg["profile"] as? [String: Any]))
             continue
         }
-        writeMessage(["ok": false, "message": "Aksi tidak dikenal: \(action)"])
     }
 }

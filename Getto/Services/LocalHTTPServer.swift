@@ -30,15 +30,55 @@ final class LocalHTTPServer {
     private let connectionLock = NSLock()
     private var liveConnections: Set<ObjectIdentifier> = []
     private var idleTimers: [ObjectIdentifier: DispatchWorkItem] = [:]
+    private var requestTimes: [ObjectIdentifier: [Date]] = [:]
     private static let maxConnections = 16
     private static let idleTimeout: TimeInterval = 10
+    private static let maxRequestsPerWindow = 24
+    private static let rateWindow: TimeInterval = 10
+
+    /// Alasan bind/listener gagal terakhir. Dipakai UI/diagnostik untuk
+    /// membedakan "server tidak jalan" dari "server jalan tapi ditolak".
+    private static let startErrorLock = NSLock()
+    private static var _lastStartError: String?
+    static var lastStartError: String? {
+        get {
+            startErrorLock.lock(); defer { startErrorLock.unlock() }
+            return _lastStartError
+        }
+        set {
+            startErrorLock.lock()
+            _lastStartError = newValue
+            startErrorLock.unlock()
+        }
+    }
+
+    private let runningLock = NSLock()
+    private var _isRunning = false
 
     private init() {}
 
-    var isRunning: Bool { listener != nil }
+    var isRunning: Bool {
+        runningLock.lock(); defer { runningLock.unlock() }
+        return _isRunning
+    }
+
+    private func setRunning(_ value: Bool) {
+        runningLock.lock()
+        _isRunning = value
+        runningLock.unlock()
+    }
+
+    /// Versi aplikasi yang sebenarnya, bukan konstanta yang bisa basi.
+    private static var appVersion: String {
+        let raw = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? "1.1.0" : trimmed
+    }
 
     func start() {
         guard listener == nil else { return }
+        Self.lastStartError = nil
+        setRunning(false)
         do {
             let params = NWParameters.tcp
             // JANGAN allowLocalEndpointReuse: proses lokal lain bisa mengikat
@@ -55,22 +95,37 @@ final class LocalHTTPServer {
             listener.newConnectionHandler = { [weak self] conn in
                 self?.handle(conn)
             }
-            listener.stateUpdateHandler = { state in
-                if case .failed(let err) = state {
-                    Logger.log("localhttp gagal: \(err)")
+            listener.stateUpdateHandler = { [weak self] state in
+                switch state {
+                case .ready:
+                    Self.lastStartError = nil
+                    self?.setRunning(true)
+                case .failed(let err):
+                    let message = "\(err)"
+                    Self.lastStartError = message
+                    self?.setRunning(false)
+                    Logger.log("localhttp gagal bind/listen di 127.0.0.1:\(Self.port): \(message)")
+                case .cancelled:
+                    self?.setRunning(false)
+                default:
+                    break
                 }
             }
             listener.start(queue: queue)
             self.listener = listener
-            Logger.log("localhttp jalan di 127.0.0.1:\(Self.port)")
+            Logger.log("localhttp mulai di 127.0.0.1:\(Self.port)")
         } catch {
-            Logger.log("localhttp start gagal: \(error)")
+            let message = "\(error)"
+            Self.lastStartError = message
+            setRunning(false)
+            Logger.log("localhttp start gagal di 127.0.0.1:\(Self.port): \(message)")
         }
     }
 
     func stop() {
         listener?.cancel()
         listener = nil
+        setRunning(false)
     }
 
     // MARK: - Koneksi
@@ -91,6 +146,7 @@ final class LocalHTTPServer {
         connectionLock.lock()
         let existed = liveConnections.remove(key) != nil
         let timer = idleTimers.removeValue(forKey: key)
+        requestTimes.removeValue(forKey: key)
         connectionLock.unlock()
         timer?.cancel()
         if existed { conn.cancel() }
@@ -193,6 +249,27 @@ final class LocalHTTPServer {
         }
     }
 
+    /// Rate limit sederhana per koneksi: maksimal N request per jendela W detik.
+    /// Koneksi yang menyalahi dibalas 429, bukan langsung memblokir serial queue.
+    private func allowRequest(_ conn: NWConnection) -> Bool {
+        connectionLock.lock()
+        defer { connectionLock.unlock() }
+        let key = ObjectIdentifier(conn)
+        let now = Date()
+        var times = (requestTimes[key] ?? []).filter { now.timeIntervalSince($0) < Self.rateWindow }
+        guard times.count < Self.maxRequestsPerWindow else { return false }
+        times.append(now)
+        requestTimes[key] = times
+        return true
+    }
+
+    /// Host harus eksplisit loopback port kita. Request tanpa Host (HTTP/1.0)
+    /// atau Host asing ditolak untuk semua endpoint selain discovery/preflight.
+    private func hasValidHost(_ headers: [String: String]) -> Bool {
+        guard let raw = headers["host"] else { return false }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "127.0.0.1:\(Self.port)"
+    }
+
     private func headerEnd(in buf: Data) -> Data.Index? {
         let sep: [UInt8] = [13, 10, 13, 10]
         guard buf.count >= 4 else { return nil }
@@ -261,9 +338,24 @@ final class LocalHTTPServer {
         }
 
         if method == "GET", path == "/ping" {
-            self.respond(conn, status: 200, json: ["ok": true, "version": "1.0", "transport": "http"])
+            self.respond(conn, status: 200, json: [
+                "ok": true, "version": Self.appVersion, "transport": "http"
+            ])
             return
         }
+
+        // Pertahanan tambahan: batasi request per koneksi dan tolak Host asing.
+        // Token + Origin tetap diperiksa seperti sebelumnya di bawah.
+        guard self.allowRequest(conn) else {
+            self.respond(conn, status: 429, json: ["ok": false, "message": "terlalu banyak permintaan"])
+            return
+        }
+        guard self.hasValidHost(headers) else {
+            Logger.log("localhttp: Host tidak sah ditolak")
+            self.respond(conn, status: 403, json: ["ok": false, "message": "Host tidak sah"])
+            return
+        }
+
         if method == "GET", path == "/status" {
             guard self.isAuthorized(headers: headers, obj: [:]) else {
                 self.respond(conn, status: 403, json: ["ok": false, "message": "ditolak"])
@@ -357,32 +449,36 @@ final class LocalHTTPServer {
             }
             // `accepted` HANYA berarti item masuk antrean. Ekstensi harus
             // mem-poll /status?id= sebelum membatalkan unduhan Chrome aslinya.
-            let done = DispatchSemaphore(value: 0)
-            var createdIDs: [UUID] = []
-            DispatchQueue.main.async {
+            // Kerja main-actor dijadwalkan, TIDAK ditunggu dengan semaphore di
+            // queue serial — jika tidak, /ping dan koneksi lain macet sampai 3s.
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
                 let created = QueueManager.shared.addLinks(links, headers: outHeaders)
-                createdIDs = created.map { $0.id }
-                if let first = created.first {
+                let createdIDs = created.map { $0.id }
+                // Metadata (nama/ukuran/prioritas) berlaku untuk SEMUA item,
+                // bukan hanya created.first.
+                for id in createdIDs {
                     QueueManager.shared.applyIncomingMetadata(
-                        id: first.id, filename: filename, fileSize: fileSize, priority: priority)
+                        id: id, filename: filename, fileSize: fileSize, priority: priority)
                 }
-                done.signal()
+                // Jangan log URL (bisa memuat token/query sensitif) atau header.
+                Logger.log("localhttp /add diterima")
+                self.respond(conn, status: 200, json: [
+                    "ok": true, "transport": "http", "accepted": true,
+                    "id": createdIDs.first?.uuidString ?? "",
+                    "ids": createdIDs.map { $0.uuidString },
+                    "cookiesSent": !outHeaders.isEmpty,
+                    "count": createdIDs.count
+                ])
             }
-            _ = done.wait(timeout: .now() + 3)
-            // Jangan log URL (bisa memuat token/query sensitif) atau nilai header.
-            Logger.log("localhttp /add diterima")
-            self.respond(conn, status: 200, json: [
-                "ok": true, "transport": "http", "accepted": true,
-                "id": createdIDs.first?.uuidString ?? "",
-                "ids": createdIDs.map { $0.uuidString },
-                "cookiesSent": !outHeaders.isEmpty,
-                "count": createdIDs.count
-            ])
             return
         }
         if path == "/rotate-token" {
+            // Kembalikan token baru agar caller benar-benar bisa memakainya.
             let rotated = GettoToken.rotate()
-            self.respond(conn, status: 200, json: ["ok": !rotated.isEmpty, "transport": "http"])
+            self.respond(conn, status: 200, json: [
+                "ok": !rotated.isEmpty, "token": rotated, "transport": "http"
+            ])
             return
         }
         if path == "/open-sheet" {
@@ -403,7 +499,16 @@ final class LocalHTTPServer {
 
     private func respondRaw(_ conn: NWConnection, status: Int, body: Data,
                             extraHeaders: [String: String]) {
-        let reason = status == 200 ? "OK" : status == 204 ? "No Content" : status == 404 ? "Not Found" : "Error"
+        let reason: String
+        switch status {
+        case 200: reason = "OK"
+        case 204: reason = "No Content"
+        case 400: reason = "Bad Request"
+        case 403: reason = "Forbidden"
+        case 404: reason = "Not Found"
+        case 429: reason = "Too Many Requests"
+        default: reason = "Error"
+        }
         var headerText = "HTTP/1.1 \(status) \(reason)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n"
         for (key, value) in extraHeaders { headerText += "\(key): \(value)\r\n" }
         headerText += "\r\n"

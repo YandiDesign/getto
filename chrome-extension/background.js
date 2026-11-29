@@ -5,7 +5,10 @@ import {
   resolveSiteRule,
   dedupeUrls,
   isVersionBelow,
-  normalizePriority
+  normalizePriority,
+  priorityToNumber,
+  APP_VERSION,
+  MIN_APP_VERSION
 } from "./utils.js";
 
 const HOST = "com.getto.host";
@@ -14,7 +17,6 @@ const TAKEOVER_MIN_BYTES = 50 * 1024 * 1024; // ambang tetap 50 MB
 const TAKEOVER_POLL_MAX = 20;                 // 20 x 500 ms = ~10 detik
 const TAKEOVER_POLL_MS = 500;
 const TAKEOVER_DONE_STATES = new Set(["downloading", "seeding", "completed"]);
-const MIN_APP_VERSION = "1.1";
 const LOG_KEY = "getto.log";
 const LOG_MAX = 120;
 const TOKEN_KEY = "getto.token";
@@ -30,6 +32,8 @@ const MAX_PENDING = 20;
 const MAX_HANDLED = 100;
 const CANDIDATE_SETTLE_MS = 600;
 const CANDIDATE_MAX_WAIT_MS = 3000;
+const HEALTH_ALARM = "getto-health";
+const HEALTH_INTERVAL_MIN = 5;
 
 // ---------- log ringkas (untuk diagnosis, bisa disalin dari popup) ----------
 async function logEvent(type, detail) {
@@ -39,6 +43,7 @@ async function logEvent(type, detail) {
     const list = cfg[LOG_KEY] || [];
     list.push(entry);
     while (list.length > LOG_MAX) list.shift();
+    // Sengaja senyap: logEvent tidak boleh memanggil logEvent lagi (rekursi).
     await chrome.storage.local.set({ [LOG_KEY]: list }).catch(() => {});
   } catch {}
 }
@@ -86,7 +91,7 @@ async function refreshToken() {
     [TOKEN_KEY]: token,
     [APP_VERSION_KEY]: status.appVersion,
     [STATUS_KEY]: status
-  }).catch(() => {});
+  }).catch((e) => logEvent("storage-error", "simpan token: " + String((e && e.message) || e)));
   return { token, version: status.appVersion };
 }
 
@@ -98,33 +103,78 @@ async function getToken() {
 async function setStatus(status) {
   const version = status.appVersion || status.version || (await getAppVersion());
   const out = withVersionInfo(status, version);
-  await chrome.storage.local.set({ [STATUS_KEY]: out, [APP_VERSION_KEY]: out.appVersion }).catch(() => {});
+  await chrome.storage.local.set({ [STATUS_KEY]: out, [APP_VERSION_KEY]: out.appVersion })
+    .catch((e) => logEvent("storage-error", "simpan status: " + String((e && e.message) || e)));
   return out;
 }
 
-// Badge toolbar: jumlah link yang berhasil dikirim (di-reset saat popup dibuka).
-async function updateBadge(delta) {
+// Badge toolbar = aktif + antre. Sumber kebenaran adalah STATUS_KEY, jadi
+// membuka popup TIDAK boleh meng-reset badge (dulu menimpa status asli).
+async function setBadgeCount(n) {
+  const count = Math.max(0, Math.min(99, Number(n) || 0));
+  await chrome.action.setBadgeText({ text: count > 0 ? String(count) : "" });
+  await chrome.action.setBadgeBackgroundColor({ color: "#1f6feb" });
+  return count;
+}
+
+async function refreshBadge() {
   try {
-    const cfg = await chrome.storage.local.get({ gettoBadge: 0 });
-    const next = Math.min(99, Number(cfg.gettoBadge || 0) + delta);
-    await chrome.storage.local.set({ gettoBadge: next });
-    await chrome.action.setBadgeText({ text: next > 0 ? String(next) : "" });
-    await chrome.action.setBadgeBackgroundColor({ color: "#1f6feb" });
-  } catch {}
+    const cfg = await chrome.storage.local.get({ [STATUS_KEY]: null });
+    const s = cfg[STATUS_KEY];
+    const active = s && typeof s === "object" ? Number(s.active || 0) + Number(s.queued || 0) : 0;
+    return await setBadgeCount(active);
+  } catch (e) {
+    logEvent("badge-error", String((e && e.message) || e));
+    return 0;
+  }
 }
 
 async function fetchStatus() {
   const token = await getToken();
-  if (!token) return { ok: false, error: "token belum tersedia" };
+  if (!token) {
+    await refreshBadge();
+    return { ok: false, error: "token belum tersedia" };
+  }
   try {
     const r = await httpGet("/status", token);
-    const active = Number(r.active || 0) + Number(r.queued || 0);
-    await chrome.action.setBadgeText({ text: active > 0 ? String(Math.min(99, active)) : "" });
+    await setStatus({ ok: true, ...r });
+    await setBadgeCount(Number(r.active || 0) + Number(r.queued || 0));
     return { ok: true, ...r };
   } catch (e) {
-    return { ok: false, error: String((e && e.message) || e) };
+    const err = String((e && e.message) || e);
+    logEvent("status-error", err);
+    await refreshBadge();
+    return { ok: false, error: err };
   }
 }
+
+// Pemeriksaan kesehatan berkala (alarm): segarkan token + status agar badge
+// dan kartu status akurat tanpa harus membuka popup.
+async function runHealthCheck() {
+  try {
+    await refreshToken();
+  } catch (e) {
+    logEvent("health-hello-error", String((e && e.message) || e));
+    return { ok: false, stage: "hello" };
+  }
+  const token = await getToken();
+  if (!token) {
+    logEvent("health-token-error", "hello tidak menghasilkan token");
+    return { ok: false, stage: "token" };
+  }
+  const status = await fetchStatus();
+  if (!status.ok) {
+    logEvent("health-status-error", status.error || "status gagal");
+    return { ok: false, stage: "status", error: status.error };
+  }
+  return { ok: true, status };
+}
+
+Promise.resolve(chrome.alarms.create(HEALTH_ALARM, { periodInMinutes: HEALTH_INTERVAL_MIN }))
+  .catch((e) => logEvent("alarm-error", String((e && e.message) || e)));
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm && alarm.name === HEALTH_ALARM) runHealthCheck();
+});
 
 // ---------- jalur HTTP lokal (butuh token dari native hello) ----------
 async function httpSend(path, payload, token) {
@@ -158,7 +208,11 @@ async function httpGet(path, token) {
       headers: token ? { "X-Getto-Token": token } : {},
       signal: ctrl.signal
     });
-    if (!res.ok) throw new Error("http " + res.status);
+    if (!res.ok) {
+      const err = new Error("http " + res.status);
+      err.status = res.status;
+      throw err;
+    }
     return await res.json();
   } finally {
     clearTimeout(timer);
@@ -251,22 +305,108 @@ async function rejectUrl(raw, source) {
 // ---------- menu ----------
 function createMenus() {
   chrome.contextMenus.create({ id: "getto-link", title: "Download dengan Getto", contexts: ["link"] });
-  chrome.contextMenus.create({ id: "getto-page", title: "Kirim halaman ini ke Getto", contexts: ["page", "video"] });
+  chrome.contextMenus.create({ id: "getto-page", title: "Kirim halaman ini ke Getto", contexts: ["page"] });
+  chrome.contextMenus.create({ id: "getto-media", title: "Download video/gambar dengan Getto", contexts: ["video", "image"] });
+  chrome.contextMenus.create({ id: "getto-selection", title: "Kirim link terpilih", contexts: ["selection"] });
 }
 
 chrome.runtime.onInstalled.addListener((details) => {
   // `update` bisa mengganti judul/id menu; hapus dulu agar tidak dobel.
   if (details.reason === "update") {
-    chrome.contextMenus.removeAll(() => createMenus());
+    Promise.resolve(chrome.contextMenus.removeAll()).then(createMenus, (e) => {
+      logEvent("menu-error", String((e && e.message) || e));
+      createMenus();
+    });
   } else {
     createMenus();
   }
 });
 
+// Fungsi ini di-serialize oleh chrome.scripting.executeScript: tidak boleh
+// menutup variabel dari scope module.
+function collectLinksInPage(selectedOnly) {
+  const out = [];
+  const seen = new Set();
+  const push = (href) => {
+    if (typeof href !== "string" || !/^https?:\/\//i.test(href) || seen.has(href)) return;
+    seen.add(href);
+    out.push(href);
+  };
+  if (selectedOnly) {
+    const sel = window.getSelection && window.getSelection();
+    if (sel && sel.rangeCount) {
+      for (let i = 0; i < sel.rangeCount; i++) {
+        const range = sel.getRangeAt(i);
+        if (range.cloneContents && range.cloneContents().querySelectorAll) {
+          range.cloneContents().querySelectorAll("a[href]").forEach((a) => push(a.href));
+        }
+        let node = range.commonAncestorContainer;
+        while (node && node !== document) {
+          if (node.nodeType === 1 && node.tagName === "A" && node.href) push(node.href);
+          node = node.parentNode;
+        }
+      }
+    }
+  } else {
+    document.querySelectorAll("a[href]").forEach((a) => push(a.href));
+  }
+  return out.slice(0, 200);
+}
+
+// Scripting bekerja di tab mana pun (dengan activeTab); content script statis
+// hanya dipakai sebagai fallback untuk halaman yang sudah di-whitelist.
+async function collectPageLinks(tab, selectedOnly) {
+  if (tab && tab.id != null && chrome.scripting && typeof chrome.scripting.executeScript === "function") {
+    try {
+      const res = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: collectLinksInPage,
+        args: [!!selectedOnly]
+      });
+      const links = dedupeUrls(res && res[0] && res[0].result, 200);
+      if (links.length) return links;
+    } catch (e) {
+      logEvent("scripting-error", (selectedOnly ? "selection: " : "page: ") + String((e && e.message) || e));
+    }
+  }
+  if (selectedOnly) return [];
+  try {
+    const raw = await chrome.tabs.sendMessage(tab.id, { type: "page-links" });
+    return dedupeUrls(raw, 200);
+  } catch (e) {
+    logEvent("content-script-error", String((e && e.message) || e));
+    return [];
+  }
+}
+
+async function sendAllLinks(links, tab, profile) {
+  const clean = dedupeUrls(links, 200);
+  if (!clean.length) return { ok: false, message: "Tidak ada link http(s) yang valid" };
+  const r = await sendToGetto(clean[0], tab, profile, clean.slice(1));
+  return { ...r, count: clean.length };
+}
+
+// `srcUrl` adalah URL media asli untuk konteks video/image — jangan dibuang.
+function contextUrl(info) {
+  return info && (info.srcUrl || info.linkUrl || info.pageUrl) || "";
+}
+
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-  const url = info.linkUrl || info.pageUrl;
+  if (!info) return;
+  if (info.menuItemId === "getto-selection") {
+    const links = await collectPageLinks(tab, true);
+    if (!links.length) {
+      await rejectUrl("(seleksi)", "context-menu:selection");
+      return;
+    }
+    const r = await sendAllLinks(links, tab, undefined);
+    logEvent("context-menu-selection", r.ok ? links.length + " link" : "gagal");
+    return;
+  }
+  const url = contextUrl(info);
   if (!url) return;
   if (!isHttpUrl(url)) { await rejectUrl(url, "context-menu"); return; }
+  logEvent("context-menu", contextUrl(info).slice(0, 120));
   await sendToGetto(url, tab);
 });
 
@@ -285,7 +425,8 @@ async function saveProfile(profile) {
   for (const [k, v] of Object.entries(profile.hints || {})) {
     if (/^Sec-CH-UA/i.test(k) && typeof v === "string" && v) clean.hints[k] = v.slice(0, 500);
   }
-  await chrome.storage.local.set({ [PROFILE_KEY]: clean }).catch(() => {});
+  await chrome.storage.local.set({ [PROFILE_KEY]: clean })
+    .catch((e) => logEvent("storage-error", "simpan profil: " + String((e && e.message) || e)));
   return Object.keys(clean.hints).length;
 }
 
@@ -327,7 +468,8 @@ async function getPriority() {
 }
 
 // downloadMeta (opsional) berasal dari chrome.downloads: filename / fileSize / referrer.
-async function sendToGetto(url, tab, passedProfile, extraUrls, downloadMeta) {
+// allowFallback=false dipakai takeover: jangan pernah membuka getto:// (dialog "open with").
+async function sendToGetto(url, tab, passedProfile, extraUrls, downloadMeta, allowFallback = true) {
   if (!isHttpUrl(url)) return rejectUrl(url, "internal");
   const enabled = await chrome.storage.sync.get({ gettoEnabled: true })
     .then((c) => c.gettoEnabled !== false).catch(() => true);
@@ -348,7 +490,10 @@ async function sendToGetto(url, tab, passedProfile, extraUrls, downloadMeta) {
     cookies,
     referer: tab?.url || "",
     profile,
-    priority: await getPriority()
+    // Swift meng-cast `obj["priority"] as? NSNumber` → harus angka, bukan string.
+    priority: priorityToNumber(await getPriority()),
+    // Server menolak request tanpa flag ini; payload lama tidak pernah mengirimnya.
+    gettoEnabled: true
   };
   if (downloadMeta) {
     if (downloadMeta.filename) payload.filename = String(downloadMeta.filename).slice(0, 500);
@@ -367,7 +512,8 @@ async function sendToGetto(url, tab, passedProfile, extraUrls, downloadMeta) {
     } catch (e) {
       if (e.status === 401 || e.status === 403) {
         logEvent("token-invalid", "HTTP " + e.status + " — hello ulang");
-        await chrome.storage.local.remove(TOKEN_KEY).catch(() => {});
+        await chrome.storage.local.remove(TOKEN_KEY)
+          .catch((e) => logEvent("storage-error", "hapus token: " + String((e && e.message) || e)));
         try {
           const fresh = await refreshToken();
           if (fresh.token) {
@@ -383,7 +529,8 @@ async function sendToGetto(url, tab, passedProfile, extraUrls, downloadMeta) {
     }
     if (resp && resp.ok !== false) {
       logEvent("http-ok", url + idInfo);
-      await updateBadge(Number(resp.count) || 1);
+      // Badge mengikuti status sebenarnya (aktif + antre), bukan counter lokal.
+      await fetchStatus();
       return { ...resp, transport: "http", cookiesSent: !!cookies, hintsSent: hintsCount };
     }
     if (resp) logEvent("http-error", resp.message || "http gagal");
@@ -393,7 +540,11 @@ async function sendToGetto(url, tab, passedProfile, extraUrls, downloadMeta) {
   }
 
   // 2) Cadangan terakhir: URL scheme SAJA (cookie/UA/client hint sengaja tidak ikut).
-  //    Selalu memicu dialog "open with" — itu keamanan browser, tidak bisa dimatikan.
+  //    Selalu memicu dialog "open with" — untuk takeover jalur ini DIMATIKAN.
+  if (!allowFallback) {
+    logEvent("fallback-suppressed", url + " (takeover — tanpa getto://)");
+    return { ok: false, message: "Getto tidak merespon — unduhan Chrome dipertahankan" };
+  }
   await chrome.tabs.create({ url: "getto://add?url=" + encodeURIComponent(url) });
   logEvent("fallback-used", url + " (cookies/UA/hints tidak dikirim)");
   return {
@@ -419,8 +570,31 @@ async function takeoverDecision(url) {
   return decision;
 }
 
+// Daftar takeover yang sedang berjalan (ditampilkan popup). Bersih sendiri
+// supaya tidak bocor memori di service worker.
+const inflight = new Map();
+function pruneInflight() {
+  const now = Date.now();
+  for (const [key, v] of inflight) {
+    if (now - (v.updatedAt || v.startedAt || 0) > PENDING_TTL_MS) inflight.delete(key);
+  }
+}
+function setInflight(id, patch) {
+  if (id == null) return;
+  const now = Date.now();
+  const prev = inflight.get(id) || { id, startedAt: now, phase: "mengirim" };
+  inflight.set(id, { ...prev, ...patch, updatedAt: now });
+  pruneInflight();
+}
+function clearInflight(id) { inflight.delete(id); }
+function listInflight() {
+  pruneInflight();
+  return Array.from(inflight.values(), (v) => ({ ...v }));
+}
+
 // Fase 2: /add hanya mengatakan "terantri". Tunggu status nyata sebelum
 // membatalkan unduhan Chrome. Timeout/gagal → unduhan Chrome dipertahankan.
+// 404 dari /status?id= adalah kegagalan FINAL — jangan diulang 20 kali.
 async function waitForTakeover(itemId) {
   if (!itemId) return { ok: false, reason: "ack /add tanpa id item" };
   if (!(await getToken())) return { ok: false, reason: "token tidak tersedia untuk GET /status" };
@@ -431,6 +605,10 @@ async function waitForTakeover(itemId) {
     try {
       data = await httpGetWithToken("/status?id=" + encodeURIComponent(String(itemId)));
     } catch (e) {
+      if (e && e.status === 404) {
+        logEvent("takeover-404", "id=" + String(itemId) + " — item tidak ditemukan, hentikan polling");
+        return { ok: false, reason: "item Getto tidak ditemukan (404)" };
+      }
       // Error sementara (app masih mulai) — lanjut polling.
       lastStatus = "http-error: " + String((e && e.message) || e);
       continue;
@@ -446,41 +624,48 @@ async function waitForTakeover(itemId) {
 }
 
 async function handoffTakeover(item, tab) {
-  const result = await sendToGetto(item.url, tab, undefined, undefined, {
-    filename: item.filename || "",
-    fileSize: item.fileSize || item.totalBytes || 0,
-    referrer: item.referrer || ""
-  });
-  if (!(result && result.ok && !result.fallback)) {
-    logEvent("takeover-failed", (item.filename || item.url) + " — " +
-      ((result && (result.warning || result.message)) || "ack negatif") + "; unduhan Chrome dipertahankan");
-    return result;
-  }
-  if (!result.id) {
-    logEvent("takeover-failed", (item.filename || item.url) + " — ack tanpa id; unduhan Chrome dipertahankan");
-    return result;
-  }
-  const observed = await waitForTakeover(result.id);
-  if (!observed.ok) {
-    logEvent("takeover-failed", (item.filename || item.url) + " — " + observed.reason +
-      "; unduhan Chrome dipertahankan");
-    return result;
-  }
-  // Download bisa sudah selesai saat polling selesai: cancel boleh gagal,
-  // erase tetap dilakukan agar tidak tertinggal di riwayat Chrome.
+  setInflight(item.id, { filename: item.filename || item.url, url: item.url, phase: "mengirim ke Getto" });
   try {
-    await chrome.downloads.cancel(item.id);
-  } catch (e) {
-    logEvent("takeover-cancel-skip", String((e && e.message) || e));
+    const result = await sendToGetto(item.url, tab, undefined, undefined, {
+      filename: item.filename || "",
+      fileSize: item.fileSize || item.totalBytes || 0,
+      referrer: item.referrer || ""
+    }, false /* allowFallback: jangan buka getto:// */);
+    if (!(result && result.ok && !result.fallback)) {
+      logEvent("takeover-failed", (item.filename || item.url) + " — " +
+        ((result && (result.warning || result.message)) || "ack negatif") + "; unduhan Chrome dipertahankan");
+      return result;
+    }
+    if (!result.id) {
+      logEvent("takeover-failed", (item.filename || item.url) + " — ack tanpa id; unduhan Chrome dipertahankan");
+      return result;
+    }
+    setInflight(item.id, { phase: "menunggu status Getto", remoteId: result.id });
+    const observed = await waitForTakeover(result.id);
+    if (!observed.ok) {
+      logEvent("takeover-failed", (item.filename || item.url) + " — " + observed.reason +
+        "; unduhan Chrome dipertahankan");
+      return result;
+    }
+    // Download bisa sudah selesai saat polling selesai: cancel boleh gagal,
+    // erase tetap dilakukan agar tidak tertinggal di riwayat Chrome.
+    setInflight(item.id, { phase: "membersihkan unduhan Chrome" });
+    try {
+      await chrome.downloads.cancel(item.id);
+    } catch (e) {
+      logEvent("takeover-cancel-skip", String((e && e.message) || e));
+    }
+    try {
+      await chrome.downloads.erase({ id: item.id });
+      logEvent("takeover-ok", (item.filename || item.url) + " via " +
+        (result.transport || "?") + " (status: " + observed.status + ")");
+    } catch (e) {
+      logEvent("takeover-cleanup-error", String((e && e.message) || e));
+    }
+    return result;
+  } finally {
+    clearInflight(item.id);
   }
-  try {
-    await chrome.downloads.erase({ id: item.id });
-    logEvent("takeover-ok", (item.filename || item.url) + " via " +
-      (result.transport || "?") + " (status: " + observed.status + ")");
-  } catch (e) {
-    logEvent("takeover-cleanup-error", String((e && e.message) || e));
-  }
-  return result;
 }
 
 // Pending tersimpan sebagai MAP di storage.local, keyed by notificationId,
@@ -498,7 +683,8 @@ async function addPending(pending) {
   while (keys.length > MAX_PENDING) {
     delete map[keys.shift()];
   }
-  await chrome.storage.local.set({ [PENDING_KEY]: map }).catch(() => {});
+  await chrome.storage.local.set({ [PENDING_KEY]: map })
+    .catch((e) => logEvent("storage-error", "simpan pending: " + String((e && e.message) || e)));
 }
 
 async function askBeforeTakeover(item) {
@@ -525,7 +711,8 @@ async function askBeforeTakeover(item) {
     });
     logEvent("takeover-ask", pending.item.filename || pending.item.url);
   } catch (e) {
-    await removePending(notificationId).catch(() => {});
+    await removePending(notificationId)
+      .catch((e2) => logEvent("storage-error", "hapus pending: " + String((e2 && e2.message) || e2)));
     logEvent("takeover-ask-error", String((e && e.message) || e));
   }
 }
@@ -535,7 +722,8 @@ async function removePending(notificationId) {
   const map = cfg[PENDING_KEY] || {};
   if (map[notificationId]) {
     delete map[notificationId];
-    await chrome.storage.local.set({ [PENDING_KEY]: map }).catch(() => {});
+    await chrome.storage.local.set({ [PENDING_KEY]: map })
+    .catch((e) => logEvent("storage-error", "simpan pending: " + String((e && e.message) || e)));
   }
 }
 
@@ -561,8 +749,10 @@ async function resolveAsk(accepted, notificationId) {
   const pending = map[notificationId];
   if (!pending) return;
   delete map[notificationId];
-  await chrome.storage.local.set({ [PENDING_KEY]: map }).catch(() => {});
-  await chrome.notifications.clear(notificationId).catch(() => {});
+  await chrome.storage.local.set({ [PENDING_KEY]: map })
+    .catch((e) => logEvent("storage-error", "simpan pending: " + String((e && e.message) || e)));
+  await chrome.notifications.clear(notificationId)
+    .catch((e) => logEvent("notification-error", String((e && e.message) || e)));
   if (!accepted) {
     logEvent("takeover-skipped", pending.item.filename || pending.item.url);
     return;
@@ -670,6 +860,25 @@ chrome.downloads.onCreated.addListener(async (item) => {
   }
 });
 
+// onDeterminingFilename dipakai untuk melengkapi metadata kandidat lebih awal
+// (nama akhir sering baru tersedia di sini). Nama file tetap dikembalikan apa
+// adanya — perilaku download Chrome tidak diubah.
+chrome.downloads.onDeterminingFilename.addListener(async (item, suggest) => {
+  try {
+    if (item && item.id != null) {
+      const entry = candidates.get(item.id);
+      if (entry && !entry.decided && item.filename) {
+        entry.item.filename = item.filename;
+        scheduleCandidate(item.id);
+      }
+    }
+    suggest(item && item.filename ? { filename: item.filename } : {});
+  } catch (e) {
+    logEvent("takeover-filename-error", String((e && e.message) || e));
+    try { suggest(); } catch {}
+  }
+});
+
 // Filter: hanya perubahan metadata yang relevan dengan keputusan takeover.
 chrome.downloads.onChanged.addListener((delta) => {
   if (!delta || delta.id == null) return;
@@ -698,58 +907,162 @@ chrome.commands.onCommand.addListener(async (command) => {
   await sendToGetto(url, tabs[0]);
 });
 
+// Wizard diagnosis: tiap tahap dicatat memakai marker logEvent yang sama
+// dengan log harian, lalu popup menampilkan tahap mana yang gagal.
+async function runDiagnostics() {
+  const stages = [];
+  const add = (name, ok, detail) => {
+    const text = String(detail || "").slice(0, 200);
+    stages.push({ name, ok: !!ok, detail: text });
+    logEvent("diagnose-" + name, (ok ? "ok" : "gagal") + (text ? " — " + text.slice(0, 120) : ""));
+    return !!ok;
+  };
+  const finish = () => ({
+    ok: stages.length === 4 && stages.every((s) => s.ok),
+    stages,
+    failedStage: (stages.find((s) => !s.ok) || {}).name || null,
+    extensionVersion: APP_VERSION
+  });
+
+  let version = "";
+  try {
+    const h = await nativeSend({ action: "hello" });
+    version = String(h?.version || "");
+    add("hello", h && h.ok !== false, (h && h.message) || "native host merespon");
+  } catch (e) {
+    add("hello", false, String((e && e.message) || e));
+  }
+
+  const token = await getToken();
+  add("token", !!token, token ? "token tersedia" : "token kosong — periksa hello / ID ekstensi");
+  if (!token) return finish();
+
+  try {
+    const p = await httpPing(token);
+    add("ping", true, "v" + (version || p?.version || "?"));
+  } catch (e) {
+    add("ping", false, String((e && e.message) || e));
+    return finish();
+  }
+
+  try {
+    const s = await httpGet("/status", token);
+    add("status", true, "aktif " + Number(s.active || 0) + " • antre " + Number(s.queued || 0));
+    await refreshBadge();
+  } catch (e) {
+    add("status", false, String((e && e.message) || e));
+  }
+  return finish();
+}
+
+// Versi "universal" dari list-media: scripting dulu, content script fallback.
+function collectMediaInPage() {
+  const seen = new Set();
+  const out = [];
+  const push = (url, poster, title, kind) => {
+    if (!url || seen.has(url) || !/^https?:\/\//i.test(url)) return;
+    seen.add(url);
+    out.push({ url, poster: poster || "", title: title || "", kind });
+  };
+  document.querySelectorAll("video").forEach((v) => {
+    const src = v.currentSrc || v.src || (v.querySelector("source") || {}).src || "";
+    if (src) push(src, v.poster || "", document.title || "", "video");
+  });
+  document.querySelectorAll("img").forEach((img) => {
+    const src = img.currentSrc || img.src || "";
+    if (src && (img.naturalWidth || 0) >= 120) push(src, src, img.alt || document.title || "", "image");
+  });
+  document.querySelectorAll("a[href]").forEach((el) => {
+    const u = el.href || "";
+    if (/(\.mp4|\.webm|\.mov|\.mkv|\.mp3|\.zip|\.pdf|\.dmg|\.pkg|\.iso)($|[?#])/i.test(u))
+      push(u, "", (el.textContent || "").trim().slice(0, 80) || document.title || "", "file");
+  });
+  return out.slice(0, 20);
+}
+
+async function collectMedia(tab) {
+  if (tab && tab.id != null && chrome.scripting && typeof chrome.scripting.executeScript === "function") {
+    try {
+      const res = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: collectMediaInPage });
+      const list = res && res[0] && Array.isArray(res[0].result) ? res[0].result : [];
+      if (list.length) return list;
+    } catch (e) {
+      logEvent("scripting-error", "media: " + String((e && e.message) || e));
+    }
+  }
+  try {
+    return (await chrome.tabs.sendMessage(tab.id, { type: "list-media" })) || [];
+  } catch (e) {
+    logEvent("content-script-error", "media: " + String((e && e.message) || e));
+    return [];
+  }
+}
+
+function fail(e) {
+  return { ok: false, message: String((e && e.message) || e) };
+}
+
 // Dipanggil popup.js: kirim tab / URL, profil browser, dan status koneksi.
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  // Tolak pesan dari ekstensi / halaman lain yang mendapatkan runtime.sendMessage.
+  if (!sender || sender.id !== chrome.runtime.id) return;
+
   if (msg?.type === "save-profile") {
-    saveProfile(msg.profile).then((n) => sendResponse({ ok: true, hints: n }));
+    saveProfile(msg.profile).then((n) => sendResponse({ ok: true, hints: n }), (e) => sendResponse(fail(e)));
     return true;
   }
   if (msg?.type === "send-tab") {
-    saveProfile(msg.profile).then(() => chrome.tabs.query({ active: true, lastFocusedWindow: true })).then(async (tabs) => {
-      const url = tabs[0]?.url || "";
-      if (!isHttpUrl(url)) { sendResponse(await rejectUrl(url, "send-tab")); return; }
-      const r = await sendToGetto(url, tabs[0], msg.profile);
-      sendResponse(r);
-    });
+    saveProfile(msg.profile)
+      .then(() => chrome.tabs.query({ active: true, lastFocusedWindow: true }))
+      .then(async (tabs) => {
+        const url = tabs[0]?.url || "";
+        if (!isHttpUrl(url)) { sendResponse(await rejectUrl(url, "send-tab")); return; }
+        sendResponse(await sendToGetto(url, tabs[0], msg.profile));
+      })
+      .catch((e) => { logEvent("send-tab-error", String((e && e.message) || e)); sendResponse(fail(e)); });
     return true;
   }
   if (msg?.type === "send-url") {
     if (!isHttpUrl(msg.url)) { rejectUrl(msg.url, "send-url").then(sendResponse); return true; }
-    saveProfile(msg.profile).then(() => chrome.tabs.query({ active: true, lastFocusedWindow: true })).then(async (tabs) => {
-      const r = await sendToGetto(msg.url, tabs[0], msg.profile);
-      sendResponse(r);
-    });
+    saveProfile(msg.profile)
+      .then(() => chrome.tabs.query({ active: true, lastFocusedWindow: true }))
+      .then(async (tabs) => sendResponse(await sendToGetto(msg.url, tabs[0], msg.profile)))
+      .catch((e) => { logEvent("send-url-error", String((e && e.message) || e)); sendResponse(fail(e)); });
     return true;
   }
   if (msg?.type === "ping-host") {
-    checkConnection().then(sendResponse);
+    checkConnection().then(sendResponse, (e) => sendResponse(fail(e)));
     return true;
   }
   if (msg?.type === "status") {
-    fetchStatus().then(sendResponse);
+    fetchStatus().then(sendResponse, (e) => sendResponse(fail(e)));
     return true;
   }
-  if (msg?.type === "reset-badge") {
-    chrome.storage.local.set({ gettoBadge: 0 })
-      .then(() => chrome.action.setBadgeText({ text: "" }))
-      .then(() => sendResponse({ ok: true }));
+  if (msg?.type === "diagnose") {
+    runDiagnostics().then(sendResponse, (e) => sendResponse(fail(e)));
+    return true;
+  }
+  if (msg?.type === "takeover-list") {
+    sendResponse({ ok: true, items: listInflight() });
+    return true;
+  }
+  if (msg?.type === "list-media") {
+    chrome.tabs.query({ active: true, lastFocusedWindow: true })
+      .then((tabs) => collectMedia(tabs && tabs[0]))
+      .then((list) => sendResponse({ ok: true, list }), (e) => sendResponse(fail(e)));
     return true;
   }
   if (msg?.type === "send-all") {
     chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(async (tabs) => {
       const tab = tabs && tabs[0];
       if (!tab) { sendResponse({ ok: false, message: "Tidak ada tab aktif" }); return; }
-      let rawLinks = [];
-      try { rawLinks = (await chrome.tabs.sendMessage(tab.id, { type: "page-links" })) || []; } catch {}
-      // Link berasal dari content script → validasi + dedupe terpusat di sini.
-      const links = dedupeUrls(rawLinks, 200);
+      const links = await collectPageLinks(tab, false);
       if (!links.length) {
-        sendResponse(await rejectUrl(rawLinks[0] || tab.url, "content-script:page-links"));
+        sendResponse(await rejectUrl(tab.url, "page-links"));
         return;
       }
-      const result = await sendToGetto(links[0], tab, msg.profile, links.slice(1));
-      sendResponse({ ...result, count: links.length });
-    }).catch((e) => sendResponse({ ok: false, message: String(e) }));
+      sendResponse(await sendAllLinks(links, tab, msg.profile));
+    }).catch((e) => { logEvent("send-all-error", String((e && e.message) || e)); sendResponse(fail(e)); });
     return true;
   }
   if (msg?.type === "open-sheet") {
@@ -759,15 +1072,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         logEvent("fallback-used", "open-sheet (tanpa token)");
         return { ok: true, fallback: true, transport: "scheme", warning: "Tidak ada token — getto:// dibuka tanpa cookie/UA." };
       }
-      return httpSend("/open-sheet", {}, token).then(
-        () => ({ ok: true, transport: "http" }),
-        async (e) => {
-          logEvent("http-error", "open-sheet: " + String((e && e.message) || e));
-          await chrome.tabs.create({ url: "getto://add" });
-          return { ok: true, fallback: true, transport: "scheme", warning: "HTTP gagal — getto:// dibuka tanpa cookie/UA." };
-        }
-      );
-    }).then(sendResponse);
+      try {
+        await httpSend("/open-sheet", {}, token);
+        return { ok: true, transport: "http" };
+      } catch (e) {
+        logEvent("http-error", "open-sheet: " + String((e && e.message) || e));
+        await chrome.tabs.create({ url: "getto://add" });
+        return { ok: true, fallback: true, transport: "scheme", warning: "HTTP gagal — getto:// dibuka tanpa cookie/UA." };
+      }
+    }).then(sendResponse, (e) => { logEvent("open-sheet-error", String((e && e.message) || e)); sendResponse(fail(e)); });
     return true;
   }
   if (msg?.type === "get-log") {
@@ -785,3 +1098,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 });
+
+// Hook kecil untuk node:test (tidak dipakai browser). Memungkinkan pengujian
+// perilaku nyata tanpa mem-bundel ulang service worker.
+export const __test = {
+  sendToGetto,
+  waitForTakeover,
+  runDiagnostics,
+  collectLinksInPage,
+  contextUrl,
+  listInflight,
+  APP_VERSION,
+  MIN_APP_VERSION
+};

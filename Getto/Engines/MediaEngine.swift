@@ -7,6 +7,11 @@ final class MediaEngine {
     static let shared = MediaEngine()
     private init() {}
 
+    /// Watchdog unduhan: yt-dlp yang macet tanpa output tidak boleh membiarkan
+    /// Task/continuation/process bocor selamanya.
+    static let idleTimeout: TimeInterval = 180          // 3 menit tanpa output
+    static let maxRuntime: TimeInterval = 6 * 60 * 60  // batas absolut 6 jam
+
     var ytDlpURL: URL? { EngineProcessManager.shared.binaryPath(named: "yt-dlp") }
     var ffmpegURL: URL? { EngineProcessManager.shared.binaryPath(named: "ffmpeg") }
 
@@ -82,15 +87,23 @@ final class MediaEngine {
     }
 
     /// Daftar entri playlist/kanal (batasi 200 agar UI tetap ringan).
+    /// `proxy` mengikuti Pengaturan bila tidak diberikan eksplisit.
     func fetchPlaylistEntries(urlString: String,
                               headers: [String: String] = [:],
-                              cookiesFromBrowser: String = "") async throws -> [MediaInfo] {
+                              cookiesFromBrowser: String = "",
+                              proxy: String? = nil) async throws -> [MediaInfo] {
         guard let ytDlp = ytDlpURL else { throw EngineError.binaryNotFound("yt-dlp") }
         let safeURL = try validatedHTTPURLString(urlString)
+        let settingsProxy: String? = await MainActor.run {
+            let s = QueueManager.shared.settings
+            return s.proxyEnabled ? s.proxyAddress : nil
+        }
+        let effectiveProxy = proxy ?? settingsProxy
         let (out, code) = try await EngineProcessManager.shared.runOnce(
             executable: ytDlp,
             arguments: ["--flat-playlist", "--dump-json", "--no-warnings"]
                 + Self.authArguments(headers: headers, cookiesFromBrowser: cookiesFromBrowser)
+                + Self.proxyArguments(effectiveProxy)
                 + ["--", safeURL],
             timeout: 120
         )
@@ -197,14 +210,18 @@ final class MediaEngine {
                 func exactResultFile() -> URL? {
                     let s = state.snapshot()
                     let fm = FileManager.default
+                    // --print after_move:filepath adalah sumber kebenaran.
                     if let p = s.printedPath, let u = resultFileURL(from: p), fm.fileExists(atPath: u.path) {
                         return u
                     }
+                    // Kalau yt-dlp sudah mencetak path tapi filenya hilang,
+                    // jangan pernah mengambil file unduhan lain di folder yang sama.
+                    if s.printedPath != nil { return nil }
                     let tempExts: Set<String> = ["part", "ytdl", "temp", "tmp"]
                     if let p = s.destinationPath, let u = resultFileURL(from: p),
                        !tempExts.contains(u.pathExtension.lowercased()),
                        fm.fileExists(atPath: u.path) { return u }
-                    // Fallback terakhir: pencarian lama.
+                    // Fallback hanya bila tidak ada path final yang tercetak.
                     return MediaEngine.newestFile(in: destinationDirectory)
                 }
                 func report(_ pct: Double, _ speed: Int64, _ phase: String) {
@@ -213,7 +230,13 @@ final class MediaEngine {
                     let done = s.base + Int64(pct * Double(max(s.total, 0)))
                     onProgress(done, grand, speed, phase)
                 }
-                let proc = try EngineProcessManager.shared.launch(executable: ytDlp, arguments: args) { line in
+                let proc = try EngineProcessManager.shared.launch(
+                    executable: ytDlp, arguments: args,
+                    idleTimeout: Self.idleTimeout, maxRuntime: Self.maxRuntime,
+                    onStall: { reason in
+                        once.fire { cont.resume(throwing: EngineError.userFriendly(reason)) }
+                    }
+                ) { line in
                     let ph = { (key: String, fallback: String) in NSLocalizedString(key, value: fallback, comment: "") }
                     // Path final dari --print after_move:filepath.
                     let marker = "GETTO_FINAL_PATH="
@@ -301,7 +324,31 @@ final class MediaEngine {
 
     private static func firstToken(_ s: String) -> String {
         // components(separatedBy:) menghasilkan token kosong untuk spasi ganda ("of   14.59MiB")
-        s.split(separator: " ", omittingEmptySubsequences: true).first.map(String.init) ?? ""
+        s.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? ""
+    }
+
+    /// Parse token ukuran menjadi byte. Menerima `10.5MiB`, `1,5 MiB`,
+    /// `800 KB/s`, `512B/s`, `1.2GiB`, dan variasi huruf/spasi lokal.
+    private static func byteCount(from rawToken: String) -> Int64? {
+        var token = rawToken
+            .replacingOccurrences(of: "~", with: "")
+            .replacingOccurrences(of: "\u{00A0}", with: "")
+            .replacingOccurrences(of: "\u{202F}", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty, token.lowercased() != "unknown" else { return nil }
+        // Koma dipakai sebagai desimal di banyak locale ("10,5MiB").
+        token = token.replacingOccurrences(of: ",", with: ".")
+        let digits = token.filter { "0123456789.".contains($0) }
+        guard var num = Double(digits), num.isFinite, num > 0 else { return nil }
+        let lower = token.lowercased()
+        let multiplier: Double
+        if lower.contains("gib") || lower.contains("gb") { multiplier = 1024 * 1024 * 1024 }
+        else if lower.contains("mib") || lower.contains("mb") { multiplier = 1024 * 1024 }
+        else if lower.contains("kib") || lower.contains("kb") { multiplier = 1024 }
+        else { multiplier = 1 } // B/s, octets/s, atau angka polos
+        num *= multiplier
+        guard num <= Double(Int64.max) else { return nil }
+        return Int64(num)
     }
 
     /// Ambil total ukuran dari baris progres: "[download] 42.1% of ~10.5MiB at ..." -> bytes.
@@ -309,27 +356,21 @@ final class MediaEngine {
     private static func parseTotalBytes(line: String) -> Int64 {
         guard let ofRange = line.range(of: " of ") else { return 0 }
         let after = String(line[ofRange.upperBound...])
-        var token = firstToken(after)
-        token = token.replacingOccurrences(of: "~", with: "")
-        guard !token.isEmpty, token.lowercased() != "unknown" else { return 0 }
-        let num = Double(token.filter { "0123456789.".contains($0) }) ?? 0
-        guard num > 0 else { return 0 }
-        if token.contains("GiB") { return Int64(num * 1024 * 1024 * 1024) }
-        if token.contains("MiB") { return Int64(num * 1024 * 1024) }
-        if token.contains("KiB") { return Int64(num * 1024) }
-        return Int64(num)
+        let token = firstToken(after)
+        return byteCount(from: token) ?? 0
     }
 
     private static func parseSpeed(line: String) -> Int64 {
-        // "at 2.10MiB/s" -> bytes/s
+        // "at 2.10MiB/s" -> bytes/s. Cari token ber-"/s" lebih dulu agar
+        // satuan `KB/s`, `B/s`, dan variasi lokal tetap terbaca.
+        let tokens = line.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        if let idx = tokens.firstIndex(where: { $0.contains("/s") }) {
+            for token in tokens[idx...] {
+                if let n = byteCount(from: token) { return n }
+            }
+        }
         guard let atRange = line.range(of: "at ") else { return 0 }
-        let after = String(line[atRange.upperBound...])
-        let token = firstToken(after)
-        let num = Double(token.filter { "0123456789.".contains($0) }) ?? 0
-        if token.contains("GiB") { return Int64(num * 1024 * 1024 * 1024) }
-        if token.contains("MiB") { return Int64(num * 1024 * 1024) }
-        if token.contains("KiB") { return Int64(num * 1024) }
-        return Int64(num)
+        return byteCount(from: firstToken(String(line[atRange.upperBound...]))) ?? 0
     }
 
     private static func newestFile(in dir: String) -> URL? {

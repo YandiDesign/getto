@@ -4,11 +4,18 @@ import Foundation
 
 /// Ekspos aksi utama Getto ke Shortcuts, Spotlight, dan Apple Watch/Apple TV
 /// lewat App Intents. Tetap kompatibel dengan macOS 13 / Xcode 14.3.
-struct AddDownloadIntent: AppIntent {
-    static var title: LocalizedStringResource = "Add Download"
-    static var description = IntentDescription("Add one or more links from text or the clipboard to Getto.")
+///
+/// Semua judul/deskripsi memakai KUNCI Localizable.strings (bukan literal
+/// Inggris) agar Shortcuts mengikuti bahasa in-app (id/en).
+private func intentString(_ key: String, _ fallback: String) -> String {
+    NSLocalizedString(key, value: fallback, comment: "")
+}
 
-    @Parameter(title: "Links", description: "One URL per line. Leave empty to read the clipboard.")
+struct AddDownloadIntent: AppIntent {
+    static var title: LocalizedStringResource = "intent.add.title"
+    static var description = IntentDescription("intent.add.description")
+
+    @Parameter(title: "intent.add.param.links", description: "intent.add.param.links.description")
     var input: String?
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
@@ -16,60 +23,73 @@ struct AddDownloadIntent: AppIntent {
             ? input!
             : (NSPasteboard.general.string(forType: .string) ?? "")
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return .result(dialog: IntentDialog("No links found in the clipboard."))
+            return .result(dialog: IntentDialog(stringLiteral:
+                intentString("intent.add.dialog.noLinks", "No links found in the clipboard.")))
         }
         let created = await MainActor.run { QueueManager.shared.addLinks(text) }
         if created.isEmpty {
-            return .result(dialog: IntentDialog("No valid download links found."))
+            return .result(dialog: IntentDialog(stringLiteral:
+                intentString("intent.add.dialog.invalid", "No valid download links found.")))
         }
         await NSApp.activate(ignoringOtherApps: true)
-        return .result(dialog: IntentDialog("Added \(created.count) download(s) to Getto."))
+        return .result(dialog: IntentDialog(stringLiteral: String(format:
+            intentString("intent.add.dialog.added", "Added %d download(s) to Getto."), created.count)))
     }
 }
 
 struct PauseAllDownloadsIntent: AppIntent {
-    static var title: LocalizedStringResource = "Pause All Downloads"
+    static var title: LocalizedStringResource = "intent.pauseAll.title"
     func perform() async throws -> some IntentResult & ProvidesDialog {
         await MainActor.run { QueueManager.shared.pauseAll() }
-        return .result(dialog: IntentDialog("All downloads paused."))
+        return .result(dialog: IntentDialog(stringLiteral:
+            intentString("intent.pauseAll.dialog", "All downloads paused.")))
     }
 }
 
 struct ResumeAllDownloadsIntent: AppIntent {
-    static var title: LocalizedStringResource = "Resume All Downloads"
+    static var title: LocalizedStringResource = "intent.resumeAll.title"
     func perform() async throws -> some IntentResult & ProvidesDialog {
         await MainActor.run { QueueManager.shared.resumeAll() }
-        return .result(dialog: IntentDialog("All downloads resumed."))
+        return .result(dialog: IntentDialog(stringLiteral:
+            intentString("intent.resumeAll.dialog", "All downloads resumed.")))
     }
 }
 
 struct ToggleSlowModeIntent: AppIntent {
-    static var title: LocalizedStringResource = "Toggle Slow Mode"
-    static var description = IntentDescription("Limit every download to 1 KB/s (fake pause).")
+    static var title: LocalizedStringResource = "intent.slow.title"
+    static var description = IntentDescription("intent.slow.description")
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let enabled = await MainActor.run { () -> Bool in
             QueueManager.shared.toggleSlowMode()
             return QueueManager.shared.slowMode
         }
-        return .result(dialog: IntentDialog(enabled ? "Slow mode on." : "Slow mode off."))
+        return .result(dialog: IntentDialog(stringLiteral: enabled
+            ? intentString("intent.slow.on", "Slow mode on.")
+            : intentString("intent.slow.off", "Slow mode off.")))
     }
 }
 
 struct GetDownloadStatusIntent: AppIntent {
-    static var title: LocalizedStringResource = "Get Download Status"
-    static var description = IntentDescription("Report how many downloads are active, queued, completed and failed.")
+    static var title: LocalizedStringResource = "intent.status.title"
+    static var description = IntentDescription("intent.status.description")
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let counts = await MainActor.run { () -> String in
             let q = QueueManager.shared
             let items = q.items
-            return "\(items.filter { $0.status == .downloading }.count) active, \(items.filter { $0.status == .queued || $0.status == .paused }.count) queued, \(items.filter { $0.status == .completed }.count) completed, \(items.filter { $0.status == .failed }.count) failed. History: \(q.history.count)."
+            return String(format: intentString("intent.status.format",
+                                               "%d active, %d queued, %d completed, %d failed. History: %d."),
+                          items.filter { $0.status == .downloading }.count,
+                          items.filter { $0.status == .queued || $0.status == .paused }.count,
+                          items.filter { $0.status == .completed }.count,
+                          items.filter { $0.status == .failed }.count,
+                          q.history.count)
         }
         return .result(dialog: IntentDialog(stringLiteral: counts))
     }
 }
 
 struct CancelAllDownloadsIntent: AppIntent {
-    static var title: LocalizedStringResource = "Cancel All Downloads"
+    static var title: LocalizedStringResource = "intent.cancelAll.title"
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let count = await MainActor.run { () -> Int in
             let q = QueueManager.shared
@@ -77,13 +97,14 @@ struct CancelAllDownloadsIntent: AppIntent {
             q.cancel(targets, deleteFiles: false)
             return targets.count
         }
-        return .result(dialog: IntentDialog("Cancelled \(count) download(s)."))
+        return .result(dialog: IntentDialog(stringLiteral: String(format:
+            intentString("intent.cancelAll.dialog", "Cancelled %d download(s)."), count)))
     }
 }
 
 struct SetSpeedLimitIntent: AppIntent {
-    static var title: LocalizedStringResource = "Set Speed Limit"
-    @Parameter(title: "Speed limit in KB/s (0 = unlimited)")
+    static var title: LocalizedStringResource = "intent.speed.title"
+    @Parameter(title: "intent.speed.param")
     var kbps: Int
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
@@ -91,14 +112,15 @@ struct SetSpeedLimitIntent: AppIntent {
             QueueManager.shared.settings.globalSpeedLimitKBps = max(0, kbps)
             QueueManager.shared.setSpeedLimit(QueueManager.shared.items, kbps: max(0, kbps))
         }
-        return .result(dialog: IntentDialog("Speed limit set to \(max(0, kbps)) KB/s."))
+        return .result(dialog: IntentDialog(stringLiteral: String(format:
+            intentString("intent.speed.dialog", "Speed limit set to %d KB/s."), max(0, kbps))))
     }
 }
 
 struct ScheduleDownloadsIntent: AppIntent {
-    static var title: LocalizedStringResource = "Schedule Downloads"
-    static var description = IntentDescription("Start all queued downloads after a number of minutes.")
-    @Parameter(title: "Start after (minutes)")
+    static var title: LocalizedStringResource = "intent.schedule.title"
+    static var description = IntentDescription("intent.schedule.description")
+    @Parameter(title: "intent.schedule.param")
     var minutes: Int
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
@@ -106,7 +128,8 @@ struct ScheduleDownloadsIntent: AppIntent {
             let q = QueueManager.shared
             q.schedule(q.items, at: Date().addingTimeInterval(Double(max(0, minutes)) * 60))
         }
-        return .result(dialog: IntentDialog("Downloads scheduled in \(max(0, minutes)) minute(s)."))
+        return .result(dialog: IntentDialog(stringLiteral: String(format:
+            intentString("intent.schedule.dialog", "Downloads scheduled in %d minute(s)."), max(0, minutes))))
     }
 }
 
@@ -119,49 +142,49 @@ struct GettoShortcuts: AppShortcutsProvider {
                 "Download this link with \(.applicationName)",
                 "Add links to \(.applicationName)"
             ],
-            shortTitle: "Add Download",
+            shortTitle: "intent.short.add",
             systemImageName: "arrow.down.circle"
         )
         AppShortcut(
             intent: PauseAllDownloadsIntent(),
             phrases: ["Pause all downloads in \(.applicationName)"],
-            shortTitle: "Pause All Downloads",
+            shortTitle: "intent.short.pauseAll",
             systemImageName: "pause.circle"
         )
         AppShortcut(
             intent: ResumeAllDownloadsIntent(),
             phrases: ["Resume all downloads in \(.applicationName)"],
-            shortTitle: "Resume All Downloads",
+            shortTitle: "intent.short.resumeAll",
             systemImageName: "play.circle"
         )
         AppShortcut(
             intent: ToggleSlowModeIntent(),
             phrases: ["Toggle slow mode in \(.applicationName)"],
-            shortTitle: "Toggle Slow Mode",
+            shortTitle: "intent.short.slow",
             systemImageName: "tortoise"
         )
         AppShortcut(
             intent: GetDownloadStatusIntent(),
             phrases: ["Download status in \(.applicationName)"],
-            shortTitle: "Download Status",
+            shortTitle: "intent.short.status",
             systemImageName: "chart.bar"
         )
         AppShortcut(
             intent: CancelAllDownloadsIntent(),
             phrases: ["Cancel all downloads in \(.applicationName)"],
-            shortTitle: "Cancel All Downloads",
+            shortTitle: "intent.short.cancelAll",
             systemImageName: "xmark.circle"
         )
         AppShortcut(
             intent: SetSpeedLimitIntent(),
             phrases: ["Set download speed limit in \(.applicationName)"],
-            shortTitle: "Set Speed Limit",
+            shortTitle: "intent.short.speed",
             systemImageName: "gauge"
         )
         AppShortcut(
             intent: ScheduleDownloadsIntent(),
             phrases: ["Schedule downloads in \(.applicationName)"],
-            shortTitle: "Schedule Downloads",
+            shortTitle: "intent.short.schedule",
             systemImageName: "calendar"
         )
     }

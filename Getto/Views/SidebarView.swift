@@ -47,12 +47,12 @@ struct SidebarView: View {
                             .frame(width: 36, height: 36)
                             .shadow(color: Color.blue.opacity(0.5), radius: 8, y: 3)
                         Image(systemName: "arrow.down.to.line")
-                            .font(.system(size: 17, weight: .bold))
+                            .font(gettoFont(17, weight: .bold))
                             .foregroundColor(.white)
                     }
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Getto")
-                            .font(.system(size: 15, weight: .bold, design: .rounded))
+                            .font(gettoFont(15, weight: .bold, design: .rounded))
                     }
                 }
                 .padding(.horizontal, 14)
@@ -72,7 +72,7 @@ struct SidebarView: View {
 
                 HStack {
                     Text(NSLocalizedString("sidebar.section.categories", value: "Kategori", comment: ""))
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(gettoFont(11, weight: .semibold))
                         .foregroundColor(.secondary)
                     Spacer(minLength: 0)
                 }
@@ -127,17 +127,17 @@ private struct SidebarRow: View {
         Button(action: action) {
             HStack(spacing: 8) {
                 Image(systemName: icon)
-                    .font(.system(size: 13.5, weight: .medium))
+                    .font(gettoFont(13.5, weight: .medium))
                     .frame(width: 19)
                     .foregroundColor(selected ? .white.opacity(0.95) : .secondary)
                 Text(title)
-                    .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
+                    .font(gettoFont(12.5, weight: selected ? .semibold : .regular))
                     .foregroundColor(selected ? .white : .primary)
                     .lineLimit(1)
                 Spacer(minLength: 2)
                 if count > 0 {
                     Text("\(count)")
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(gettoFont(10.5, weight: .semibold))
                         .foregroundColor(selected ? .white.opacity(0.92) : .secondary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
@@ -161,7 +161,7 @@ private struct SidebarRow: View {
         // .focusable(false) sengaja dihapus: itu mengeluarkan baris dari
         // navigasi Tab / Full Keyboard Access pada macOS 13.
         .onHover { hovering = $0 }
-        .accessibilityLabel(title)
+        .accessibilityLabel(count > 0 ? "\(title), \(count)" : title)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityAction(named: NSLocalizedString("a11y.selectCategory", value: "Pilih kategori", comment: "")) {
             action()

@@ -18,8 +18,12 @@ enum Logger {
         pattern: "(?:getto|https?)://[^\\s\"'<>\\]\\)]+",
         options: [.caseInsensitive]
     )
+    /// Nilai kunci sensitif dibuang sampai akhir baris. Pola lama berhenti di
+    /// `;`/`&` sehingga `Cookie: a=1; b=2` membocorkan `b=2`. Karena tiap
+    /// kecocokan mencakup sisa baris, beberapa rahasia di baris berbeda tetap
+    /// semuanya tersaring (dan rahasia di baris yang sama ikut terhapus).
     private static let secretRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: "(?i)\\b(cookie|set-cookie|authorization|x-getto-token|token|referer|password|secret|api[-_]?key|signature|h|profile)\\s*[:=]\\s*[^\\s,;&]+",
+        pattern: "(?i)\\b(cookie|set-cookie|authorization|x-getto-token|token|referer|password|secret|api[-_]?key|signature|h|profile)\\s*[:=][^\\r\\n]+",
         options: []
     )
 
@@ -37,32 +41,50 @@ enum Logger {
     /// Buang query/fragment dari URL dan nilai kunci sensitif dari teks.
     /// Dipakai otomatis oleh `log`, dan bisa dipanggil eksplisit caller.
     static func redact(_ text: String) -> String {
-        var out: NSString = text as NSString
+        var out = text
         if let re = urlRegex {
-            let matches = re.matches(in: out as String, options: [],
-                                     range: NSRange(location: 0, length: out.length))
+            let matches = re.matches(in: out, options: [],
+                                     range: NSRange(location: 0, length: (out as NSString).length))
             // Mundur agar NSRange lama tetap valid setelah tiap penggantian.
             for match in matches.reversed() {
-                let raw = out.substring(with: match.range)
-                var safe = raw
-                if let q = raw.firstIndex(of: "?") {
-                    safe = String(raw[..<q]) + "?<redacted>"
-                } else if let f = raw.firstIndex(of: "#") {
-                    safe = String(raw[..<f])
-                }
-                out = out.replacingCharacters(in: match.range, with: safe) as NSString
+                guard let range = Range(match.range, in: out) else { continue }
+                out.replaceSubrange(range, with: sanitizedURL(String(out[range])))
             }
         }
-        var result = out as String
         if let re = secretRegex {
-            result = re.stringByReplacingMatches(
-                in: result,
-                options: [],
-                range: NSRange(location: 0, length: (result as NSString).length),
-                withTemplate: "$1=<redacted>"
-            )
+            let matches = re.matches(in: out, options: [],
+                                     range: NSRange(location: 0, length: (out as NSString).length))
+            for match in matches.reversed() {
+                guard let range = Range(match.range, in: out) else { continue }
+                let keyRange = Range(match.range(at: 1), in: out).map { String(out[$0]) }
+                out.replaceSubrange(range, with: "\(keyRange ?? "secret")=<redacted>")
+            }
         }
-        return result
+        return out
+    }
+
+    /// Buang query/fragment DAN userinfo (`https://user:pass@host/...`).
+    private static func sanitizedURL(_ raw: String) -> String {
+        var base = raw
+        var suffix = ""
+        if let q = raw.firstIndex(of: "?") {
+            base = String(raw[..<q])
+            suffix = "?<redacted>"
+        } else if let f = raw.firstIndex(of: "#") {
+            base = String(raw[..<f])
+        }
+        guard let scheme = base.range(of: "://") else { return base + suffix }
+        let authorityStart = scheme.upperBound
+        let authorityEnd = base[authorityStart...].firstIndex(where: {
+            $0 == "/" || $0 == "?" || $0 == "#"
+        }) ?? base.endIndex
+        let authority = String(base[authorityStart..<authorityEnd])
+        if let at = authority.lastIndex(of: "@") {
+            let host = String(authority[authority.index(after: at)...])
+            base = String(base[..<authorityStart]) + "<redacted>@" + host
+                + String(base[authorityEnd...])
+        }
+        return base + suffix
     }
 
     static func recentLines() -> String {

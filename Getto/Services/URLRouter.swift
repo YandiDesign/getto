@@ -9,13 +9,14 @@ import Foundation
 /// bisa menerima URL yang sama dalam satu kedipan).
 enum URLRouter {
     /// Validasi terpusat untuk URL yang datang dari luar aplikasi (scheme,
-    /// ekstensi, drag-and-drop). Hanya http/https dengan host yang sah yang
-    /// diterima; `data:`, `blob:`, `file:`, `javascript:`, dan `ftp:` ditolak.
+    /// ekstensi, drag-and-drop). http/https/ftp dengan host yang sah diterima;
+    /// `data:`, `blob:`, `file:`, dan `javascript:` ditolak. FTP didukung aria2
+    /// dan diterima `ClipboardService`, jadi tidak boleh ditolak di sini.
     /// Magnet ditangani terpisah di `handle`.
     nonisolated static func isAllowedIncomingURL(_ raw: String) -> Bool {
         guard let comps = URLComponents(string: raw),
               let scheme = comps.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
+              ["http", "https", "ftp"].contains(scheme),
               let host = comps.host, !host.isEmpty,
               comps.url != nil,
               !raw.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else { return false }
@@ -116,12 +117,14 @@ enum URLRouter {
         NotificationCenter.default.post(name: .gettoOpenAddSheet, object: nil)
     }
 
-    /// Debounce ringan: onOpenURL dan AppleEvent sering membawa URL yang sama.
+    /// Debounce sangat singkat: onOpenURL dan AppleEvent sering membawa URL
+    /// yang sama, tetapi pengguna bisa menambah URL yang sama beberapa kali
+    /// secara sengaja dalam waktu < 1 detik. Jangan membuangnya.
     private static func claim(_ key: String) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         let now = Date().timeIntervalSinceReferenceDate
-        if key == lastKey, now - lastTime < 1.5 { return false }
+        if key == lastKey, now - lastTime < 0.25 { return false }
         lastKey = key
         lastTime = now
         return true

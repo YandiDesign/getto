@@ -24,6 +24,77 @@ private final class ProcessBox: @unchecked Sendable {
     init(_ process: Process) { self.process = process }
 }
 
+/// Watchdog untuk proses yang bisa macet tanpa menghasilkan output (yt-dlp).
+/// `onStall` dipanggil tepat sekali setelah proses di-terminate; pemanggil
+/// memakainya untuk me-resume continuation dengan error yang jelas.
+private final class OutputWatchdog: @unchecked Sendable {
+    private let lock = NSLock()
+    private let started = Date()
+    private var lastOutput = Date()
+    private var fired = false
+    private let process: Process
+    private let idleTimeout: TimeInterval?
+    private let maxRuntime: TimeInterval?
+    private let onStall: (String) -> Void
+    private let interval: TimeInterval
+
+    init(process: Process, idleTimeout: TimeInterval?, maxRuntime: TimeInterval?,
+         onStall: @escaping (String) -> Void) {
+        self.process = process
+        self.idleTimeout = idleTimeout
+        self.maxRuntime = maxRuntime
+        self.onStall = onStall
+        let smallest = [idleTimeout, maxRuntime].compactMap { $0 }.min() ?? 5
+        self.interval = max(0.5, min(2.0, smallest / 2.0))
+    }
+
+    func noteOutput() {
+        lock.lock(); lastOutput = Date(); lock.unlock()
+    }
+
+    func start() { schedule() }
+
+    private func schedule() {
+        // Retain kuat sampai proses selesai: blok ini dilepas setelah `check`
+        // memutuskan tidak menjadwalkan ulang.
+        DispatchQueue.global().asyncAfter(deadline: .now() + interval) { self.check() }
+    }
+
+    private func check() {
+        guard process.isRunning else { return }
+        let now = Date()
+        lock.lock()
+        let alreadyFired = fired
+        let idleFor = now.timeIntervalSince(lastOutput)
+        lock.unlock()
+        guard !alreadyFired else { return }
+
+        var reason: String?
+        if let cap = maxRuntime, now.timeIntervalSince(started) >= cap {
+            reason = NSLocalizedString("err.mediaTimeoutTotal",
+                value: "timeout: unduhan media melebihi batas waktu. Coba lagi.", comment: "")
+        } else if let idle = idleTimeout, idleFor >= idle {
+            reason = String(format: NSLocalizedString("err.mediaTimeoutIdle",
+                value: "timeout: unduhan media tidak memberi progres selama %d menit. Coba lagi.", comment: ""),
+                Int(idle / 60))
+        }
+        if let reason {
+            lock.lock()
+            let shouldFire = !fired
+            fired = true
+            lock.unlock()
+            guard shouldFire else { return }
+            process.terminate()
+            DispatchQueue.global().asyncAfter(deadline: .now() + 2.0) {
+                if self.process.isRunning { _ = kill(self.process.processIdentifier, SIGKILL) }
+            }
+            onStall(reason)
+            return
+        }
+        schedule()
+    }
+}
+
 final class EngineProcessManager {
     static let shared = EngineProcessManager()
     private var running: [Process] = []
@@ -85,8 +156,12 @@ final class EngineProcessManager {
         if let res = Bundle.main.url(forResource: name, withExtension: nil, subdirectory: "bin") {
             if fm.isExecutableFile(atPath: res.path) { return res }
         }
-        // Fallback PATH (berguna saat dev tanpa bundle penuh)
-        for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/opt/miniconda3/bin", "/usr/bin"] {
+        // Fallback PATH sistem (berguna saat dev tanpa bundle penuh).
+        let pathDirs = (ProcessInfo.processInfo.environment["PATH"] ?? "")
+            .split(separator: ":").map(String.init)
+        let commonDirs = ["/opt/homebrew/bin", "/usr/local/bin", "/opt/miniconda3/bin", "/usr/bin"]
+        for dir in pathDirs + commonDirs {
+            guard !dir.isEmpty else { continue }
             let p = (dir as NSString).appendingPathComponent(name)
             if fm.isExecutableFile(atPath: p) { return URL(fileURLWithPath: p) }
         }
@@ -103,8 +178,15 @@ final class EngineProcessManager {
         lock.unlock()
     }
 
+    /// Jalankan proses. Secara default perilaku tidak berubah: tidak ada
+    /// watchdog. Pemanggil yang prosesnya bisa macet (media) bisa memberi
+    /// `idleTimeout` / `maxRuntime`; saat watchdog melewati batas, proses
+    /// di-terminate dan `onStall` dipanggil (pemanggil me-resume continuation).
     @discardableResult
-    func launch(executable: URL, arguments: [String], onLine: ((String) -> Void)? = nil) throws -> Process {
+    func launch(executable: URL, arguments: [String],
+                idleTimeout: TimeInterval? = nil, maxRuntime: TimeInterval? = nil,
+                onStall: ((String) -> Void)? = nil,
+                onLine: ((String) -> Void)? = nil) throws -> Process {
         let p = Process()
         p.executableURL = executable
         p.arguments = arguments
@@ -112,14 +194,24 @@ final class EngineProcessManager {
         p.standardOutput = pipe
         p.standardError = pipe
         let lineBuffer = LineBuffer()
-        if let onLine = onLine {
+        var watchdog: OutputWatchdog?
+        if let onStall, idleTimeout != nil || maxRuntime != nil {
+            watchdog = OutputWatchdog(process: p, idleTimeout: idleTimeout,
+                                      maxRuntime: maxRuntime, onStall: onStall)
+        }
+        let emitLine: (String) -> Void = { line in
+            watchdog?.noteOutput()
+            onLine?(line)
+        }
+        if onLine != nil {
             pipe.fileHandleForReading.readabilityHandler = { handle in
-                lineBuffer.append(handle.availableData, emit: onLine)
+                lineBuffer.append(handle.availableData, emit: emitLine)
             }
         } else {
             // Tetap kuras pipe walau tidak ada listener, agar tidak deadlock.
             pipe.fileHandleForReading.readabilityHandler = { handle in
                 _ = handle.availableData
+                watchdog?.noteOutput()
             }
         }
         // Cleanup internal: handler ini sengaja dipasang di sini. Pemanggil
@@ -128,17 +220,19 @@ final class EngineProcessManager {
         p.terminationHandler = { [weak self] proc in
             pipe.fileHandleForReading.readabilityHandler = nil
             let tail = pipe.fileHandleForReading.readDataToEndOfFile()
-            lineBuffer.append(tail) { line in onLine?(line) }
-            lineBuffer.finish { line in onLine?(line) }
+            lineBuffer.append(tail) { line in emitLine(line) }
+            lineBuffer.finish { line in emitLine(line) }
             self?.unregister(proc)
         }
         register(p)
         do {
             try p.run()
         } catch {
+            pipe.fileHandleForReading.readabilityHandler = nil
             unregister(p)
             throw error
         }
+        watchdog?.start()
         return p
     }
 
@@ -154,6 +248,25 @@ final class EngineProcessManager {
     func terminateAll() {
         lock.lock(); let procs = running; running.removeAll(); lock.unlock()
         for p in procs where p.isRunning { p.terminate() }
+    }
+
+    /// Hentikan proses lalu tunggu sampai benar-benar keluar sebelum caller
+    /// menyentuh file hasil (mencegah race terminate-vs-trash).
+    @MainActor
+    func waitUntilTerminated(_ processes: [Process], timeout: TimeInterval = 3) async {
+        for p in processes {
+            if p.isRunning { p.terminate() }
+            guard p.isRunning else { continue }
+            let box = ProcessBox(p)
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                let once = OnceGuard()
+                addTerminationHandler(to: p) { _ in once.fire { cont.resume() } }
+                DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+                    if box.process.isRunning { _ = kill(box.process.processIdentifier, SIGKILL) }
+                    once.fire { cont.resume() }
+                }
+            }
+        }
     }
 
     /// Jalankan sekali & tunggu selesai, kembalikan output + exit code.
@@ -191,6 +304,7 @@ final class EngineProcessManager {
                 do {
                     try p.run()
                 } catch {
+                    pipe.fileHandleForReading.readabilityHandler = nil
                     unregister(p)
                     throw error
                 }

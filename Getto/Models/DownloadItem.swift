@@ -157,7 +157,8 @@ struct DownloadItem: Identifiable, Codable, Hashable {
         return host.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
     }
 
-    static func fileNameFrom(urlString: String) -> String {        guard let url = URL(string: urlString) else { return "unduhan" }
+    static func fileNameFrom(urlString: String) -> String {
+        guard let url = URL(string: urlString) else { return "unduhan" }
         let last = url.lastPathComponent
         if !last.isEmpty && last != "/" { return last.removingPercentEncoding ?? last }
         return url.host ?? "unduhan"
@@ -165,9 +166,13 @@ struct DownloadItem: Identifiable, Codable, Hashable {
 
     /// Sanitasi nama file: cegah path traversal & karakter ilegal.
     static func sanitizedFileName(_ name: String) -> String {
-        var s = name.replacingOccurrences(of: "/", with: "_")
+        // Buang SEMUA kontrol C0/DEL — bukan hanya di ujung — agar nama file
+        // dari Content-Disposition tidak bisa dipakai untuk log forging.
+        let controlFree = String(name.unicodeScalars.filter {
+            !($0.value < 0x20 || $0.value == 0x7F)
+        })
+        var s = controlFree.replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: ":", with: "_")
-            .replacingOccurrences(of: "\0", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         // Hapus ".." untuk cegah traversal
         while s.contains("..") { s = s.replacingOccurrences(of: "..", with: "_") }

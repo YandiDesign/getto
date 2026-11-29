@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 /// Kontrak penyimpanan agar QueueManager bisa diuji dengan store palsu.
 protocol PersistenceStoring: AnyObject {
@@ -17,8 +18,11 @@ final class PersistenceStore: PersistenceStoring {
     static let shared = PersistenceStore()
 
     private var baseURL: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("Getto", isDirectory: true)
+        let fm = FileManager.default
+        let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fm.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support", isDirectory: true)
+        return appSupport.appendingPathComponent("Getto", isDirectory: true)
     }
     private var queueURL: URL { baseURL.appendingPathComponent("queue.json") }
     private var historyURL: URL { baseURL.appendingPathComponent("history.json") }
@@ -84,7 +88,12 @@ final class PersistenceStore: PersistenceStoring {
                   let item = try? decoder.decode(DownloadItem.self, from: itemData) else { return nil }
             return item
         }
-        backupCorrupt(data, name: "queue")
+        // Backup hanya bila ada entri yang benar-benar hilang. Bila salvage
+        // berhasil menyelamatkan semua item, file itu tidak korup secara substansi
+        // — jangan membuat backup baru tiap kali aplikasi diluncurkan.
+        if items.count < raw.count {
+            backupCorrupt(data, name: "queue")
+        }
         return normalized(items)
     }
 
@@ -124,8 +133,7 @@ final class PersistenceStore: PersistenceStoring {
 
     private func backupCorrupt(_ data: Data, name: String) {
         let url = baseURL.appendingPathComponent("\(name).corrupt-\(Int(Date().timeIntervalSince1970)).json")
-        try? data.write(to: url, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        try? writeSecure(data, to: url)
         Logger.log("\(name).json korup — cadangan dibuat di \(url.lastPathComponent)")
     }
 
@@ -154,9 +162,16 @@ final class PersistenceStore: PersistenceStoring {
 
     func loadSettings() -> AppSettings {
         var s: AppSettings
+        var needsScrub = false
         if let data = try? Data(contentsOf: settingsURL),
            let decoded = try? JSONDecoder().decode(AppSettings.self, from: data) {
             s = decoded
+            // File lama menyimpan rahasia plaintext: tandai untuk ditulis ulang
+            // dalam bentuk bersih setelah nilai dipindah ke Keychain.
+            needsScrub = !decoded.cookies.isEmpty || !decoded.httpPassword.isEmpty ||
+                decoded.customHeaders.keys.contains {
+                    Self.secretHeaderKeys.contains($0.lowercased())
+                }
         } else {
             s = .default
         }
@@ -166,13 +181,36 @@ final class PersistenceStore: PersistenceStoring {
         for (key, value) in KeychainStore.dictionary(for: "settings.secretHeaders") {
             s.customHeaders[key] = value
         }
+        if needsScrub { saveSettings(s) }
         return s
     }
 
     // MARK: - Helpers
 
+    /// Tulis ke file sementara berizin 0600 dulu, baru `rename()` atomik ke
+    /// tujuan. `.atomic` + chmod setelahnya membuka jendela singkat di mana
+    /// file berisi rahasia bisa terbaca dengan izin default (0644).
     private func writeSecure(_ data: Data, to url: URL) throws {
-        try data.write(to: url, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        let fm = FileManager.default
+        let dir = url.deletingLastPathComponent()
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let temp = dir.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        defer { try? fm.removeItem(at: temp) }
+        // Buat file dengan 0600 SEBELUM ada byte ditulis, bukan `.atomic` +
+        // chmod setelahnya (jendela singkat file 0644 berisi rahasia).
+        guard fm.createFile(atPath: temp.path, contents: nil,
+                            attributes: [.posixPermissions: 0o600]) else {
+            throw POSIXError(.EIO)
+        }
+        let handle = try FileHandle(forWritingTo: temp)
+        defer { try? handle.close() }
+        try handle.write(contentsOf: data)
+        try handle.synchronize()
+        let replaced = temp.path.withCString { src in
+            url.path.withCString { dst in rename(src, dst) }
+        }
+        if replaced != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
     }
 }

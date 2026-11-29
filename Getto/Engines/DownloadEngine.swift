@@ -100,7 +100,7 @@ func googleDriveDirectURL(_ raw: String) -> String? {
         items.first(where: { $0.name == name })?.value
     }
     func withConfirm(_ base: String, id: String, extra: [URLQueryItem] = []) -> String? {
-        var c = URLComponents(string: base)!
+        guard var c = URLComponents(string: base) else { return nil }
         c.queryItems = [URLQueryItem(name: "export", value: "download"),
                         URLQueryItem(name: "id", value: id),
                         URLQueryItem(name: "confirm", value: "t")] + extra
@@ -197,6 +197,52 @@ func sanitizedHeaderKey(_ key: String) -> String? {
     return isValidHTTPHeaderKey(k) ? k : nil
 }
 
+/// Kumpulan header HTTP dengan kunci yang selalu disimpan lowercase.
+///
+/// Nama header HTTP bersifat case-insensitive, tetapi `Dictionary` Swift tidak.
+/// Tanpa kanonisasi ini `Cookie` dari ekstensi dan `cookie` dari Pengaturan
+/// menjadi dua entri terpisah (duplikat kredensial) atau salah satu menimpa
+/// yang lain. Semua akses lewat `get/set/contains` memakai kunci lowercase.
+struct HTTPHeaderSet {
+    private var storage: [String: String] = [:]
+
+    init() {}
+    init(_ headers: [String: String]) {
+        for (key, value) in headers { set(key, value) }
+    }
+
+    var isEmpty: Bool { storage.isEmpty }
+    /// Salinan dengan kunci lowercase (siap diteruskan ke mesin unduh).
+    var dictionary: [String: String] { storage }
+
+    func get(_ key: String) -> String? { storage[key.lowercased()] }
+    func contains(_ key: String) -> Bool { storage[key.lowercased()] != nil }
+
+    mutating func set(_ key: String, _ value: String) {
+        storage[key.lowercased()] = value
+    }
+
+    mutating func remove(_ key: String) {
+        storage.removeValue(forKey: key.lowercased())
+    }
+
+    /// Gabungkan header lain; kunci sudah dikanonkan sebelum digabung.
+    mutating func merge(_ other: [String: String],
+                        uniquingKeysWith combine: (String, String) -> String) {
+        for (key, value) in other {
+            let k = key.lowercased()
+            storage[k] = storage[k].map { combine($0, value) } ?? value
+        }
+    }
+
+    subscript(key: String) -> String? {
+        get { get(key) }
+        set {
+            if let value = newValue { set(key, value) } else { remove(key) }
+        }
+    }
+}
+
 // MARK: - Verifikasi checksum & ruang disk
 
 enum ChecksumAlgorithm: String, Codable, CaseIterable {
@@ -232,30 +278,45 @@ struct ExpectedChecksum: Codable, Hashable {
             algorithm = text.count == 32 ? .md5 : (text.count == 64 ? .sha256 : nil)
         }
         guard let algo = algorithm,
-              !hex.isEmpty,
+              hex.count == (algo == .sha256 ? 64 : 32),
               hex.unicodeScalars.allSatisfy({ hexChars.contains($0) }) else { return nil }
         return ExpectedChecksum(algorithm: algo, hex: hex.lowercased())
     }
 }
 
 /// Hitung checksum file secara streaming (tanpa memuat seluruh file ke memori).
-func fileChecksum(path: String, algorithm: ChecksumAlgorithm) -> String? {
-    guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+/// Versi throwing: kesalahan I/O tidak boleh disamarkan sebagai checksum file
+/// yang valid (file yang terpotong akan terlihat "cocok" atau "tidak cocok"
+/// secara palsu, dan valid download bisa terhapus).
+func fileChecksumThrowing(path: String, algorithm: ChecksumAlgorithm) throws -> String {
+    guard let handle = FileHandle(forReadingAtPath: path) else {
+        throw POSIXError(POSIXErrorCode.EIO)
+    }
     defer { try? handle.close() }
     switch algorithm {
     case .md5:
         var hash = Insecure.MD5()
-        while let chunk = try? handle.read(upToCount: 1024 * 1024), !chunk.isEmpty {
+        while true {
+            let chunk = try handle.read(upToCount: 1024 * 1024) ?? Data()
+            if chunk.isEmpty { break }
             hash.update(data: chunk)
         }
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     case .sha256:
         var hash = SHA256()
-        while let chunk = try? handle.read(upToCount: 1024 * 1024), !chunk.isEmpty {
+        while true {
+            let chunk = try handle.read(upToCount: 1024 * 1024) ?? Data()
+            if chunk.isEmpty { break }
             hash.update(data: chunk)
         }
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
+}
+
+/// Kompatibilitas: nil bila file tidak bisa dibaca/dibaca penuh.
+/// Pemanggil yang peduli pada integritas sebaiknya memakai `fileChecksumThrowing`.
+func fileChecksum(path: String, algorithm: ChecksumAlgorithm) -> String? {
+    try? fileChecksumThrowing(path: path, algorithm: algorithm)
 }
 
 /// Ruang kosong (byte) pada volume tempat path berada.

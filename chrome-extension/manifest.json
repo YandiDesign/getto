@@ -11,14 +11,19 @@
     "cookies",
     "storage",
     "notifications",
-    "nativeMessaging"
+    "nativeMessaging",
+    "scripting",
+    "alarms"
   ],
   "host_permissions": [
     "<all_urls>"
   ],
   "background": {
     "service_worker": "background.js",
-    "type": "module"
+    "type": "module",
+    "scripts": [
+      "background-firefox.js"
+    ]
   },
   "action": {
     "default_popup": "popup.html",
@@ -35,7 +40,7 @@
     }
   },
   "browser_specific_settings": {
-    "gecko": { "id": "getto@getto.app", "strict_min_version": "109.0" }
+    "gecko": { "id": "getto@getto.app", "strict_min_version": "115.0" }
   },
   "content_scripts": [
     {

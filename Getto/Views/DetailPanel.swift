@@ -1,19 +1,14 @@
 import SwiftUI
 
-// MARK: - Panel kanan: toolbar ikon, detail kaca, atau empty-state desain
+// MARK: - Panel kanan: informasi item terpilih (toolbar kini ada di WindowGroup)
 
 struct DetailPanel: View {
     let item: DownloadItem?
     @ObservedObject var queue: QueueManager
     @Binding var showAdd: Bool
-    @AppStorage("getto.appearance") private var appearance: String = "system"
-    @State private var showShutdownConfirm = false
 
     var body: some View {
         VStack(spacing: 0) {
-            toolbarRow
-                .padding(.horizontal, 16)
-                .padding(.top, 14)
             if let item = item {
                 detailContent(item)
             } else {
@@ -21,70 +16,6 @@ struct DetailPanel: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // Mematikan komputer itu destruktif: minta konfirmasi sebelum mengaktifkan.
-        // Mematikan kembali toggle (membatalkan) tetap langsung tanpa dialog.
-        .alert(NSLocalizedString("shutdown.confirm.title", value: "Matikan komputer setelah selesai?", comment: ""), isPresented: $showShutdownConfirm) {
-            Button(NSLocalizedString("common.cancel", value: "Batal", comment: ""), role: .cancel) {}
-            Button(NSLocalizedString("shutdown.confirm.arm", value: "Aktifkan", comment: "")) {
-                queue.settings.shutdownWhenDone = true
-            }
-        } message: {
-            Text(NSLocalizedString("shutdown.confirm.message", value: "Komputer akan dimatikan 60 detik setelah semua unduhan selesai. Tambahkan unduhan baru untuk membatalkan.", comment: ""))
-        }
-    }
-
-    // MARK: - Bar ikon kanan atas ala desain
-
-    private var toolbarRow: some View {
-        HStack {
-            Spacer()
-            HStack(spacing: 10) {
-                GlassIconButton(systemImage: "plus", help: NSLocalizedString("add.title", value: "Tambah Unduhan", comment: "")) {
-                    showAdd = true
-                }
-                GlassIconButton(systemImage: "link", help: NSLocalizedString("quickpaste", value: "Tempel link dari clipboard", comment: "")) {
-                    let urls = ClipboardService.urlsInClipboard()
-                    if urls.isEmpty {
-                        showAdd = true
-                    } else {
-                        queue.addLinks(urls.joined(separator: "\n"))
-                    }
-                }
-                GlassIconButton(imageName: "TurtleSlow", help: NSLocalizedString("slowmode", value: "Mode lambat (1 KB/s)", comment: ""), active: queue.slowMode) {
-                    queue.toggleSlowMode()
-                }
-                GlassIconButton(systemImage: "power", help: NSLocalizedString("shutdown.toggle", value: "Matikan otomatis saat selesai", comment: ""), active: queue.settings.shutdownWhenDone) {
-                    if queue.settings.shutdownWhenDone {
-                        queue.settings.shutdownWhenDone = false
-                    } else {
-                        showShutdownConfirm = true
-                    }
-                }
-                GlassIconButton(systemImage: "slider.horizontal.3", help: NSLocalizedString("settings.title", value: "Pengaturan", comment: "")) {
-                    // showSettingsWindow: = selector resmi pembuka scene Settings SwiftUI di macOS 13+
-                    NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-                }
-                GlassIconButton(systemImage: appearanceIcon, help: NSLocalizedString("appearance.title", value: "Tampilan", comment: "")) {
-                    cycleAppearance()
-                }
-            }
-        }
-    }
-
-    private var appearanceIcon: String {
-        switch appearance {
-        case "light": return "sun.max.fill"
-        case "dark": return "moon.fill"
-        default: return "circle.lefthalf.filled"
-        }
-    }
-
-    private func cycleAppearance() {
-        switch appearance {
-        case "system": appearance = "light"
-        case "light": appearance = "dark"
-        default: appearance = "system"
-        }
     }
 
     // MARK: - Empty state ala desain
@@ -93,7 +24,6 @@ struct DetailPanel: View {
         VStack {
             Spacer()
             ZStack {
-                // Ikon kaca polos, tanpa efek bayangan/glow
                 ZStack {
                     RoundedRectangle(cornerRadius: 34, style: .continuous)
                         .fill(.ultraThinMaterial)
@@ -106,7 +36,7 @@ struct DetailPanel: View {
                         .strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
                         .frame(width: 104, height: 104)
                     Image(systemName: "arrow.down")
-                        .font(.system(size: 52, weight: .bold))
+                        .font(gettoFont(52, weight: .bold))
                         .foregroundColor(.white)
                 }
             }
@@ -114,21 +44,23 @@ struct DetailPanel: View {
             .accessibilityHidden(true)
 
             Text(NSLocalizedString("detail.ready.title", value: "Siap untuk diunduh", comment: ""))
-                .font(.system(size: 19, weight: .bold, design: .rounded))
+                .font(.title3.weight(.bold))
             Text(NSLocalizedString("detail.ready.body", value: "Tempel link, pilih file, dan mulai unduh.\nSemua dalam satu tempat.", comment: ""))
-                .font(.system(size: 12.5))
+                .font(.subheadline)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.top, 2)
 
             Button {
-                showAdd = true
+                // Quick-paste selalu lewat AddDownloadSheet supaya video
+                // mendapat pratinjau & pilihan kualitas.
+                pasteLink()
             } label: {
                 HStack(spacing: 7) {
                     Image(systemName: "link")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(gettoFont(13, weight: .semibold))
                     Text(NSLocalizedString("detail.ready.paste", value: "Tempel Link", comment: ""))
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(.subheadline.weight(.semibold))
                 }
                 .foregroundColor(.white)
                 .padding(.horizontal, 22)
@@ -147,22 +79,31 @@ struct DetailPanel: View {
         }
     }
 
+    /// Kirim teks clipboard (bila ada) lewat NotificationCenter; GettoApp
+    /// meneruskannya ke AddDownloadSheet. Jangan pernah memanggil
+    /// `queue.addLinks` langsung di sini — itu melewati preview video.
+    private func pasteLink() {
+        let urls = ClipboardService.urlsInClipboard()
+        NotificationCenter.default.post(name: .gettoOpenAddSheet,
+                                        object: urls.isEmpty ? nil : urls.joined(separator: "\n"))
+    }
+
     private var speedCard: some View {
         let total = queue.items
             .filter { $0.status == .downloading }
             .reduce(Int64(0)) { $0 + $1.speedBytesPerSec }
         return HStack(spacing: 10) {
             Image(systemName: "gauge.with.dots.needle.bottom.50percent")
-                .font(.system(size: 16))
+                .font(gettoFont(16))
                 .foregroundColor(.secondary)
                 .frame(width: 30, height: 30)
                 .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             VStack(alignment: .leading, spacing: 1) {
                 Text(NSLocalizedString("speed.now", value: "Kecepatan saat ini", comment: ""))
-                    .font(.system(size: 10.5))
+                    .font(.caption2)
                     .foregroundColor(.secondary)
                 Text(formatSpeed(total))
-                    .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                    .font(gettoFont(13.5, weight: .bold, design: .rounded))
             }
             Spacer(minLength: 8)
             SpeedSparkline(samples: queue.speedHistory)
@@ -181,12 +122,11 @@ struct DetailPanel: View {
     private func detailContent(_ item: DownloadItem) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                // Hero — panel info item terpilih: tanpa outline (kebijakan panel kanan)
                 HStack(spacing: 12) {
                     FileTile(fileName: item.fileName, size: 56)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(item.fileName)
-                            .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                            .font(.headline)
                             .lineLimit(2)
                         statusPill(item.status)
                         if item.status != .completed {
@@ -216,18 +156,18 @@ struct DetailPanel: View {
                              String(format: "%.1f%%", item.progress * 100))
                     statTile(NSLocalizedString("detail.speed", value: "Kecepatan", comment: ""),
                              formatSpeed(item.speedBytesPerSec))
-                    statTile("ETA", formatETA(item.etaSeconds))
+                    statTile(NSLocalizedString("detail.eta", value: "ETA", comment: ""), formatETA(item.etaSeconds))
                     if item.isTorrent {
-                        statTile("Seeds", "\(item.numSeeds)")
-                        statTile("Peers", "\(item.numPeers)")
-                        statTile("Upload", formatSpeed(item.uploadSpeed))
+                        statTile(NSLocalizedString("detail.seeds", value: "Seeds", comment: ""), "\(item.numSeeds)")
+                        statTile(NSLocalizedString("detail.peers", value: "Peers", comment: ""), "\(item.numPeers)")
+                        statTile(NSLocalizedString("detail.upload", value: "Upload", comment: ""), formatSpeed(item.uploadSpeed))
                         statTile(NSLocalizedString("detail.ratio", value: "Ratio", comment: ""), String(format: "%.2f", item.ratio))
                     }
                 }
 
                 if let phase = item.phaseDescription, item.isMedia || item.isTorrent {
                     Text(phase)
-                        .font(.system(size: 12))
+                        .font(.subheadline)
                         .foregroundColor(.secondary)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
@@ -235,7 +175,7 @@ struct DetailPanel: View {
                 }
                 if let err = item.errorMessage, item.status == .failed {
                     Text(err)
-                        .font(.system(size: 12))
+                        .font(.subheadline)
                         .foregroundColor(.red)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
@@ -261,7 +201,7 @@ struct DetailPanel: View {
                             queue.retry(item)
                         }
                     }
-                    if item.status == .downloading || item.status == .queued {
+                    if item.status == .downloading || item.status == .queued || item.status == .seeding {
                         actionButton(icon: "pause.fill", title: NSLocalizedString("menu.pause", value: "Pause", comment: "")) { queue.pause(item) }
                     }
                     if item.status == .paused {
@@ -269,10 +209,12 @@ struct DetailPanel: View {
                     }
                 }
 
-                // Sumber: situs asal + link berkas + file lokal, rapi & bisa diklik
+                scheduleLimitsSection(item)
+
+                // Sumber: situs asal + link berkas + file lokal
                 VStack(alignment: .leading, spacing: 8) {
                     Text(NSLocalizedString("detail.source", value: "Sumber", comment: ""))
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.subheadline.weight(.semibold))
                     sourceRow(
                         icon: "globe",
                         title: NSLocalizedString("detail.website", value: "Situs web", comment: ""),
@@ -305,25 +247,99 @@ struct DetailPanel: View {
         }
     }
 
+    // MARK: - Jadwal & Batas
+
+    /// Edit memakai method QueueManager yang sudah ada (schedule /
+    /// setSpeedLimit / setChecksum / applyMediaOptions). Header hanya bisa
+    /// ditampilkan: QueueManager tidak punya setter header per item.
+    private func scheduleLimitsSection(_ item: DownloadItem) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(NSLocalizedString("detail.scheduleLimits", value: "Jadwal & Batas", comment: ""))
+                .font(.subheadline.weight(.semibold))
+
+            HStack {
+                Toggle(NSLocalizedString("schedule.custom", value: "Jadwalkan…", comment: ""), isOn: Binding(
+                    get: { item.startAt != nil },
+                    set: { on in queue.schedule(item, at: on ? Date().addingTimeInterval(3600) : nil) }
+                ))
+                Spacer()
+            }
+            if item.startAt != nil {
+                DatePicker(NSLocalizedString("schedule.title", value: "Waktu mulai", comment: ""),
+                           selection: Binding(
+                            get: { item.startAt ?? Date() },
+                            set: { queue.schedule(item, at: $0) }),
+                           displayedComponents: [.date, .hourAndMinute])
+            }
+            HStack {
+                Text(NSLocalizedString("item.speedLimit", value: "Batas kecepatan (KB/s, 0 = global)", comment: ""))
+                    .font(.caption)
+                TextField("0", value: Binding(
+                    get: { item.speedLimitKBps },
+                    set: { queue.setSpeedLimit(item, kbps: max(0, $0)) }), formatter: NumberFormatter())
+                    .frame(width: 80)
+            }
+            HStack {
+                Text(NSLocalizedString("add.checksumHint", value: "Checksum (md5:… atau sha256:…)", comment: ""))
+                    .font(.caption)
+                TextField("", text: Binding(
+                    get: { item.expectedChecksum ?? "" },
+                    set: { queue.setChecksum([item], raw: $0) }))
+                    .textFieldStyle(.roundedBorder)
+                    .font(.caption)
+            }
+            HStack {
+                Text(NSLocalizedString("add.quality", value: "Kualitas", comment: ""))
+                    .font(.caption).frame(width: 70, alignment: .leading)
+                Picker("", selection: Binding(
+                    get: { item.mediaOptions?.quality ?? queue.settings.defaultQuality },
+                    set: { q in
+                        var opts = item.mediaOptions ?? MediaOptions()
+                        opts.quality = q
+                        queue.applyMediaOptions(ids: [item.id], options: opts)
+                    })) {
+                    ForEach(MediaQuality.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                .labelsHidden()
+            }
+            Toggle(NSLocalizedString("add.audioOnly", value: "Audio saja", comment: ""), isOn: Binding(
+                get: { item.mediaOptions?.audioOnly ?? queue.settings.defaultAudioOnly },
+                set: { on in
+                    var opts = item.mediaOptions ?? MediaOptions()
+                    opts.audioOnly = on
+                    queue.applyMediaOptions(ids: [item.id], options: opts)
+                }
+            ))
+            .font(.caption)
+            if !item.headers.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(NSLocalizedString("detail.headers", value: "Header kustom", comment: ""))
+                        .font(.caption2).foregroundColor(.secondary)
+                    Text(item.headers.map { "\($0.key): \($0.value)" }.joined(separator: "\n"))
+                        .font(.caption2).foregroundColor(.secondary)
+                        .lineLimit(3).textSelection(.enabled)
+                }
+            }
+        }
+        .padding(14)
+        .glassCard(showStroke: false)
+    }
+
     private func sourceRow(icon: String, title: String, value: String, action: @escaping () -> Void) -> some View {
         Group {
-            // Baris tanpa nilai (mis. item lokal/belum selesai) jangan
-            // ditampilkan sebagai tombol mati yang bisa difokuskan.
             if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 EmptyView()
             } else {
                 Button(action: action) {
                     HStack(spacing: 8) {
                         Image(systemName: icon)
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.caption.weight(.medium))
                             .foregroundColor(.blue)
                             .frame(width: 20)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(title)
-                                .font(.system(size: 10.5))
-                                .foregroundColor(.secondary)
+                            Text(title).font(.caption2).foregroundColor(.secondary)
                             Text(value)
-                                .font(.system(size: 12))
+                                .font(.subheadline)
                                 .foregroundColor(.blue)
                                 .underline()
                                 .lineLimit(1)
@@ -331,7 +347,7 @@ struct DetailPanel: View {
                         }
                         Spacer(minLength: 4)
                         Image(systemName: "arrow.up.right")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.caption2.weight(.semibold))
                             .foregroundColor(.secondary)
                     }
                     .padding(.vertical, 5)
@@ -358,7 +374,7 @@ struct DetailPanel: View {
             }
         }()
         return Text(text)
-            .font(.system(size: 11, weight: .semibold))
+            .font(.caption.weight(.semibold))
             .foregroundColor(.white)
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
@@ -368,11 +384,9 @@ struct DetailPanel: View {
 
     private func statTile(_ title: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(title)
-                .font(.system(size: 10.5))
-                .foregroundColor(.secondary)
+            Text(title).font(.caption2).foregroundColor(.secondary)
             Text(value)
-                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .font(gettoFont(13, weight: .semibold, design: .rounded))
                 .lineLimit(1)
                 .truncationMode(.middle)
         }
@@ -385,10 +399,9 @@ struct DetailPanel: View {
         Button(action: action) {
             HStack {
                 Image(systemName: icon)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(gettoFont(13, weight: .semibold))
                     .frame(width: 22)
-                Text(title)
-                    .font(.system(size: 13, weight: .medium))
+                Text(title).font(.subheadline)
                 Spacer()
             }
             .padding(.horizontal, 14)

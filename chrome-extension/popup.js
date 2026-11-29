@@ -1,7 +1,14 @@
 // Popup Getto: kirim tab, daftar media, tempel manual, pengaturan, status, salin ID.
-import { isVersionBelow, normalizePriority, normalizeSiteRules, normalizeHost } from "./utils.js";
+import {
+  isVersionBelow,
+  normalizePriority,
+  normalizeSiteRules,
+  normalizeHost,
+  dedupeUrls,
+  APP_VERSION,
+  MIN_APP_VERSION
+} from "./utils.js";
 
-const MIN_APP_VERSION = "1.1";
 const toastEl = document.getElementById("toast");
 let toastTimer = null;
 let gettoEnabled = true;
@@ -42,6 +49,7 @@ function browserProfile() {
 
 const currentProfile = browserProfile();
 chrome.runtime.sendMessage({ type: "save-profile", profile: currentProfile }, () => void chrome.runtime.lastError);
+document.getElementById("extVersion").textContent = "v" + APP_VERSION;
 
 function reportSend(r) {
   if (chrome.runtime.lastError) { toast("Gagal: " + chrome.runtime.lastError.message, "err"); return; }
@@ -118,8 +126,9 @@ chrome.runtime.sendMessage({ type: "ping-host" }, (r) => {
 const queueStat = document.getElementById("queueStat");
 chrome.runtime.sendMessage({ type: "status" }, (r) => {
   if (chrome.runtime.lastError || !r || !r.ok) { queueStat.textContent = ""; return; }
+  // Jangan kirim "reset-badge": badge mencerminkan aktif + antre asli dan
+  // tidak boleh berubah hanya karena popup dibuka.
   queueStat.textContent = `Aktif ${r.active || 0} • Antre ${r.queued || 0} • Selesai ${r.completed || 0} • Riwayat ${r.history || 0}`;
-  chrome.runtime.sendMessage({ type: "reset-badge" }, () => void chrome.runtime.lastError);
 });
 
 // Kirim semua link http(s) di halaman (maks 200, dedupe di background).
@@ -151,11 +160,12 @@ function fileNameOf(u) {
   } catch { return u.slice(0, 48); }
 }
 
-// Hanya skema aman untuk thumbnail: http/https dan data:image/*
+// Hanya raster aman untuk thumbnail: http/https dan data:image/(png|jpeg|gif|webp).
+// SVG / XML / HTML di data: sengaja ditolak (bisa memuat skrip saat dirender <img>).
 function safePoster(raw) {
   if (!raw || typeof raw !== "string") return "";
   try {
-    if (/^data:image\//i.test(raw)) return raw;
+    if (/^data:image\/(?:png|jpeg|gif|webp)[;,]/i.test(raw)) return raw;
     const u = new URL(raw);
     if (u.protocol === "http:" || u.protocol === "https:") return raw;
   } catch {}
@@ -232,13 +242,11 @@ function iconBox(kind) {
   return d;
 }
 
-chrome.tabs.query({ active: true, lastFocusedWindow: true }, (tabs) => {
-  const id = tabs && tabs[0] && tabs[0].id;
-  if (!id) { renderMedia([]); return; }
-  chrome.tabs.sendMessage(id, { type: "list-media" }, (list) => {
-    if (chrome.runtime.lastError || !list) { renderMedia([]); return; }
-    renderMedia(list);
-  });
+// Background memakai scripting di tab mana pun; content script statis tetap
+// jadi fallback. Popup tidak perlu tahu halaman mana yang di-whitelist.
+chrome.runtime.sendMessage({ type: "list-media" }, (r) => {
+  if (chrome.runtime.lastError || !r || !r.ok) { renderMedia([]); return; }
+  renderMedia(r.list || []);
 });
 
 // ---------- ciutkan daftar ----------
@@ -260,6 +268,40 @@ document.getElementById("pasteBtn").onclick = () => {
       toast("Membuka Getto…", "ok");
     }
   });
+};
+
+// ---------- tempel banyak URL (satu per baris) ----------
+const pasteUrlsEl = document.getElementById("pasteUrls");
+document.getElementById("pasteClipboardBtn").onclick = async () => {
+  try {
+    pasteUrlsEl.value = await navigator.clipboard.readText();
+    toast("URL ditempel — periksa lalu kirim.", "ok");
+  } catch {
+    toast("Clipboard tidak bisa dibaca — tempel manual saja.", "err");
+  }
+};
+
+document.getElementById("sendPastedBtn").onclick = async () => {
+  if (!guardEnabled()) return;
+  const raw = (pasteUrlsEl.value || "").split(/[\s,;]+/).filter(Boolean);
+  const urls = dedupeUrls(raw, 200);
+  if (!urls.length) { toast("Tidak ada URL http/https yang valid.", "err"); return; }
+  toast(`Mengirim ${urls.length} URL…`, "");
+  let ok = 0;
+  let failed = 0;
+  for (const url of urls) {
+    // Lewati jalur send-url yang sama: background mengambil cookie/UA dari tab aktif.
+    const r = await new Promise((resolve) => {
+      chrome.runtime.sendMessage({ type: "send-url", url, profile: currentProfile }, (res) => {
+        resolve(chrome.runtime.lastError ? { ok: false, message: chrome.runtime.lastError.message } : res);
+      });
+    });
+    if (r && r.ok && !r.fallback) ok++; else failed++;
+  }
+  if (ok) pasteUrlsEl.value = "";
+  toast(failed
+    ? `Terkirim ${ok} URL, gagal ${failed}.`
+    : `Terkirim ${ok} URL ke Getto ✓`, failed && !ok ? "err" : "ok");
 };
 
 // ---------- pengaturan (gear) ----------
@@ -476,3 +518,88 @@ function refreshLog() {
       : "(belum ada kejadian — coba kirim link lalu buka lagi)";
   });
 }
+
+// ---------- wizard diagnosis ----------
+const diagnoseResult = document.getElementById("diagnoseResult");
+document.getElementById("diagnoseBtn").onclick = () => {
+  diagnoseResult.textContent = "Memeriksa hello → token → ping → status…";
+  chrome.runtime.sendMessage({ type: "diagnose" }, (r) => {
+    if (chrome.runtime.lastError || !r || !Array.isArray(r.stages)) {
+      diagnoseResult.textContent = "Diagnosis tidak tersedia: " +
+        ((chrome.runtime.lastError || {}).message || (r && r.message) || "?");
+      return;
+    }
+    diagnoseResult.replaceChildren();
+    r.stages.forEach((s) => {
+      const row = document.createElement("div");
+      row.className = "diagstage " + (s.ok ? "ok" : "bad");
+      const dot = document.createElement("span");
+      dot.className = "dot";
+      const name = document.createElement("span");
+      name.className = "dname";
+      name.textContent = s.name;
+      const detail = document.createElement("span");
+      detail.className = "ddetail";
+      detail.textContent = s.detail || (s.ok ? "✓" : "gagal");
+      detail.title = s.detail || "";
+      row.append(dot, name, detail);
+      diagnoseResult.appendChild(row);
+    });
+    const summary = document.createElement("div");
+    summary.style.marginTop = "6px";
+    summary.textContent = r.ok
+      ? "Semua tahap OK ✓"
+      : "Gagal di tahap " + r.failedStage + ". " +
+        (r.failedStage === "hello" || r.failedStage === "token"
+          ? "Periksa ID ekstensi lalu pasang ulang native host."
+          : "Pastikan aplikasi Getto berjalan.");
+    diagnoseResult.appendChild(summary);
+  });
+};
+
+document.getElementById("copyIdGuideBtn").onclick = async () => {
+  const id = chrome.runtime.id || "";
+  const guide = "ID ekstensi Getto: " + id +
+    "\n\nPasang ulang:\n1. Buka Getto → Browser.\n2. Hapus ID lama, tempel ID di atas, klik Pasang.\n3. Jalankan Diagnosis lagi.";
+  try {
+    await navigator.clipboard.writeText(guide);
+    toast("ID & petunjuk tersalin ✓", "ok");
+  } catch {
+    toast("ID: " + id, "");
+  }
+};
+
+// ---------- takeover yang sedang berjalan ----------
+const takeoverList = document.getElementById("takeoverList");
+function renderTakeover(items) {
+  takeoverList.replaceChildren();
+  if (!items || !items.length) {
+    const d = document.createElement("div");
+    d.className = "empty";
+    d.textContent = "Tidak ada pengalihan berjalan.";
+    takeoverList.appendChild(d);
+    return;
+  }
+  items.forEach((it) => {
+    const row = document.createElement("div");
+    row.className = "rule";
+    const h = document.createElement("span");
+    h.className = "host";
+    h.textContent = it.filename || it.url || "#" + it.id;
+    h.title = it.url || "";
+    const tag = document.createElement("span");
+    tag.className = "tag";
+    tag.textContent = it.phase || "berjalan";
+    row.append(h, tag);
+    takeoverList.appendChild(row);
+  });
+}
+function refreshTakeover() {
+  chrome.runtime.sendMessage({ type: "takeover-list" }, (r) => {
+    if (chrome.runtime.lastError || !r || !r.ok) return;
+    renderTakeover(r.items || []);
+  });
+}
+document.getElementById("refreshTakeoverBtn").onclick = refreshTakeover;
+refreshTakeover();
+setInterval(refreshTakeover, 3000);

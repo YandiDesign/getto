@@ -23,13 +23,16 @@ final class QueueManager: ObservableObject {
     @Published var slowMode: Bool = false {
         didSet {
             settings.slowMode = slowMode
+            // Batas global diterapkan sekali oleh `settings.didSet` →
+            // `applyBandwidthLimit`. Di sini hanya restart media.
             applySlowMode()
         }
     }
     @Published var settings: AppSettings = .default {
         didSet {
-            self.store.saveSettings(settings)
-            if aria2.isRunning { applyBandwidthLimit() }
+            // Debounce agresif: Settings bisa mengubah field per keystroke.
+            scheduleSettingsSave()
+            if aria2.isRunning { applyBandwidthLimitDebounced() }
             // Tepi toggle shutdown: nyalakan → evaluasi langsung (mis. semua sudah
             // selesai); matikan → batalkan jadwal tertunda.
             if !oldValue.shutdownWhenDone && settings.shutdownWhenDone {
@@ -47,6 +50,12 @@ final class QueueManager: ObservableObject {
     @Published var engineError: String?
     private var engineRetryTask: Task<Void, Never>?
     private var engineRetryAttempts = 0
+    private var isStopping = false
+
+    /// Koalesensi tulis settings (tiap perubahan field) dan RPC batas bandwidth.
+    private var settingsSaveWorkItem: DispatchWorkItem?
+    private var bandwidthApplyWorkItem: DispatchWorkItem?
+    private var lastAppliedGlobalLimitKBps: Int?
 
     let aria2 = Aria2Engine()
     private var pollTimer: Timer?
@@ -68,10 +77,33 @@ final class QueueManager: ObservableObject {
         if LoginItemManager.isEnabled != settings.launchAtLogin {
             LoginItemManager.setEnabled(settings.launchAtLogin)
         }
-        // aria2 gid tidak bertahan antar sesi → reset engineId item yang belum selesai
+        // aria2 gid tidak bertahan antar sesi → reset engineId item yang belum selesai.
+        // `.seeding` juga harus di-antre ulang: kalau dibiarkan dengan gid nil,
+        // tidak ada yang polling dan item macet selamanya.
         for i in items.indices where items[i].status != .completed {
             items[i].engineId = nil
-            if items[i].status == .downloading { items[i].status = .queued }
+            if items[i].status == .downloading || items[i].status == .seeding {
+                items[i].status = .queued
+            }
+        }
+        aria2.onDaemonTermination = { [weak self] _ in
+            Task { @MainActor in
+                guard let self, !self.isStopping else { return }
+                if self.engineHealth != .failed {
+                    self.engineHealth = .failed
+                    self.engineError = NSLocalizedString("engine.unavailable",
+                        value: "Mesin unduh tidak dapat dijalankan. Periksa instalasi Getto lalu coba lagi.",
+                        comment: "")
+                }
+                // Gid lama sudah tidak berlaku: jangan biarkan polling memakainya.
+                for i in self.items.indices
+                where !self.items[i].isMedia &&
+                      (self.items[i].status == .downloading || self.items[i].status == .seeding) {
+                    self.items[i].engineId = nil
+                    self.items[i].status = .queued
+                }
+                self.scheduleEngineRetry()
+            }
         }
     }
 
@@ -79,11 +111,16 @@ final class QueueManager: ObservableObject {
 
     func start() async {
         // Server lokal untuk ekstensi: jalan terlepas dari status aria2.
+        isStopping = false
         LocalHTTPServer.shared.start()
         engineHealth = .starting
         engineError = nil
         do {
             try await aria2.ensureRunning(settings: settings)
+            guard aria2.isRunning else {
+                throw EngineError.launchFailed("Mesin aria2 berhenti saat startup.")
+            }
+            lastAppliedGlobalLimitKBps = nil
             engineHealth = .running
             engineRetryAttempts = 0
             engineRetryTask?.cancel()
@@ -151,6 +188,18 @@ final class QueueManager: ObservableObject {
         }
     }
 
+    /// Satu jalur tunggal untuk RPC batas global. Debounce + cache nilai
+    /// terakhir mencegah duplikat RPC (toggle slow mode dulu mengirim dua kali).
+    private func applyBandwidthLimitDebounced() {
+        bandwidthApplyWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            Task { @MainActor in self.applyBandwidthLimit() }
+        }
+        bandwidthApplyWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+
     /// Terapkan batas sesuai jendela waktu. Mode lambat selalu menang (1 KB/s).
     private func applyBandwidthLimit() {
         guard aria2.isRunning else { return }
@@ -164,8 +213,16 @@ final class QueueManager: ObservableObject {
         } else {
             kbps = settings.globalSpeedLimitKBps
         }
+        guard lastAppliedGlobalLimitKBps != kbps else { return }
+        lastAppliedGlobalLimitKBps = kbps
         Task {
-            try? await self.aria2.setGlobalSpeedLimit(kbps: kbps)
+            do {
+                try await self.aria2.setGlobalSpeedLimit(kbps: kbps)
+            } catch {
+                // Gagal → jangan anggap sudah terpasang; percobaan berikutnya
+                // (timer / perubahan settings) akan mengulang rpc.
+                self.lastAppliedGlobalLimitKBps = nil
+            }
         }
     }
 
@@ -178,19 +235,8 @@ final class QueueManager: ObservableObject {
     /// (yt-dlp resume .part, hanya jeda ~1-2 detik).
     private func applySlowMode() {
         Logger.log("slowMode=\(slowMode)")
-        if aria2.isRunning {
-            Task {
-                do {
-                    if self.slowMode {
-                        try await self.aria2.setGlobalSpeedLimit(kbps: 1)
-                    } else {
-                        try await self.aria2.setGlobalSpeedLimit(kbps: self.settings.globalSpeedLimitKBps)
-                    }
-                } catch {
-                    Logger.log("slowMode apply: \(error)")
-                }
-            }
-        }
+        // Tidak memanggil `setGlobalSpeedLimit` di sini: `settings.slowMode`
+        // sudah berubah dan `settings.didSet` akan menjalankannya sekali.
         for item in items where item.isMedia && item.status == .downloading {
             restartMediaForSlowMode(item)
         }
@@ -211,6 +257,7 @@ final class QueueManager: ObservableObject {
     }
 
     func stop() {
+        isStopping = true
         pollTimer?.invalidate()
         pollTimer = nil
         bandwidthTimer?.invalidate()
@@ -223,6 +270,10 @@ final class QueueManager: ObservableObject {
         shutdownTask = nil
         saveWorkItem?.cancel()
         saveWorkItem = nil
+        settingsSaveWorkItem?.cancel()
+        settingsSaveWorkItem = nil
+        bandwidthApplyWorkItem?.cancel()
+        bandwidthApplyWorkItem = nil
         pathMonitor?.cancel()
         pathMonitor = nil
         for task in retryTasks.values { task.cancel() }
@@ -237,6 +288,8 @@ final class QueueManager: ObservableObject {
         LocalHTTPServer.shared.stop()
         EngineProcessManager.shared.terminateAll()
         saveNow()
+        // Jangan sampai perubahan settings terakhir hilang karena debounce.
+        store.saveSettings(settings)
     }
 
     /// Jaringan kembali setelah putus: coba lancarkan antrean yang tertahan.
@@ -270,7 +323,9 @@ final class QueueManager: ObservableObject {
             "referer", "cookie", "origin", "range", "content-type"
         ]
         let prefixes = ["sec-ch-ua", "x-"]
-        var out: [String: String] = [:]
+        // Kunci disimpan lowercase secara kanonik, sama seperti nilai header
+        // milik Pengaturan. Tanpa ini "Cookie" dan "cookie" menjadi dua entri.
+        var out = HTTPHeaderSet()
         for (rawKey, rawValue) in input {
             let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let validKey = !key.isEmpty && key.utf8.allSatisfy { byte in
@@ -280,15 +335,15 @@ final class QueueManager: ObservableObject {
                 Logger.log("header ditolak: \(key)")
                 continue
             }
-            // Filter per-Character TIDAK cukup: Swift menganggap "\r\n" sebagai
-            // SATU grapheme cluster. Pakai unicodeScalars agar CRLF benar-benar hilang.
-            let value = String(rawValue.unicodeScalars.filter { scalar in
-                scalar.value != 13 && scalar.value != 10 && scalar.value != 0
-            })
+            // Samakan dengan `sanitizedHeaderValue`: buang SEMUA karakter
+            // kontrol (< 0x20) dan DEL (0x7F), bukan hanya CR/LF/NUL.
+            let value = String(String.UnicodeScalarView(rawValue.unicodeScalars.filter {
+                $0.value >= 0x20 && $0.value != 0x7F
+            }))
             guard !value.isEmpty else { continue }
-            out[rawKey] = value
+            out.set(key, value)
         }
-        return out
+        return out.dictionary
     }
 
     /// Bangun header HTTP dari parameter scheme getto://add
@@ -621,9 +676,14 @@ final class QueueManager: ObservableObject {
     /// Terapkan pilihan file lalu lanjutkan unduhan torrent.
     func confirmTorrentSelection(indexes: [Int]) {
         guard let state = torrentSelection else { return }
+        // Tangkap nilai dulu: selesai-kan apply (yang menjadwalkan Task RPC)
+        // sebelum state sheet dibersihkan.
+        let itemID = state.id
+        let gid = state.gid
+        let selected = indexes
+        torrentPrepareTasks[itemID]?.cancel()
+        finishTorrentSelection(itemID: itemID, gid: gid, indexes: selected)
         torrentSelection = nil
-        torrentPrepareTasks[state.id]?.cancel()
-        finishTorrentSelection(itemID: state.id, gid: state.gid, indexes: indexes)
     }
 
     /// Batalkan pemilihan: buang item dan bersihkan gid dari aria2.
@@ -805,6 +865,7 @@ final class QueueManager: ObservableObject {
         let attempt = (retryAttempts[id] ?? 0) + 1
         guard attempt <= settings.maxRetryAttempts else {
             retryAttempts.removeValue(forKey: id)
+            retryTasks.removeValue(forKey: id)
             return
         }
         retryAttempts[id] = attempt
@@ -872,10 +933,23 @@ final class QueueManager: ObservableObject {
         guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
         cancelPendingShutdown()
         retryTasks[id] = nil
+        // Gid lama harus dibersihkan: kalau tidak, peluncuran ulang memakai
+        // gid yang masih aktif dan aria2 mengunduh file yang sama dua kali.
+        let staleGID = items[idx].engineId
+        items[idx].engineId = nil
         items[idx].status = .queued
         items[idx].errorMessage = nil
         save()
-        launchNextIfNeeded()
+        if let staleGID {
+            // Batalkan dulu, baru isi slot antrean agar tidak ada dua unduhan
+            // aktif menulis path yang sama.
+            Task { @MainActor in
+                try? await self.aria2.cancel(engineId: staleGID)
+                self.launchNextIfNeeded()
+            }
+        } else {
+            launchNextIfNeeded()
+        }
     }
 
     /// Hapus satu unduhan dari daftar. `deleteFile: true` ikut menghapus
@@ -891,6 +965,7 @@ final class QueueManager: ObservableObject {
         guard !targets.isEmpty else { return }
         var gidsToCancel: [String] = []
         var pathsToDelete: [String] = []
+        var mediaProcessesToStop: [Process] = []
         for target in targets {
             guard let idx = items.firstIndex(where: { $0.id == target.id }) else { continue }
             probeTasks.removeValue(forKey: items[idx].id)?.cancel()
@@ -901,9 +976,8 @@ final class QueueManager: ObservableObject {
             mediaTasks[items[idx].id]?.cancel()
             mediaTasks.removeValue(forKey: items[idx].id)
             mediaGen.removeValue(forKey: items[idx].id)
-            if let proc = mediaProcesses[items[idx].id] {
-                proc.terminate()
-                mediaProcesses.removeValue(forKey: items[idx].id)
+            if let proc = mediaProcesses.removeValue(forKey: items[idx].id) {
+                mediaProcessesToStop.append(proc)
             }
             if let gid = items[idx].engineId { gidsToCancel.append(gid) }
             if deleteFiles { pathsToDelete.append(items[idx].destinationPath) }
@@ -922,8 +996,12 @@ final class QueueManager: ObservableObject {
         // baru pindahkan ke Sampah (mencegah file ter-recreate/terpotong).
         let gids = gidsToCancel
         let paths = pathsToDelete
-        if !gids.isEmpty || !paths.isEmpty {
+        let procs = mediaProcessesToStop
+        if !gids.isEmpty || !paths.isEmpty || !procs.isEmpty {
             Task {
+                // yt-dlp/ffmpeg bisa masih menulis file saat `terminate()`
+                // dikirim. Tunggu benar-benar keluar sebelum menyentuh disk.
+                await EngineProcessManager.shared.waitUntilTerminated(procs)
                 for gid in gids { try? await self.aria2.cancel(engineId: gid) }
                 if deleteFiles {
                     for path in paths { self.deleteFromDisk(path) }
@@ -970,33 +1048,61 @@ final class QueueManager: ObservableObject {
                 }
             }
         }
-        if settings.autoUnarchiveCompleted {
-            extractArchive(final)
-        }
-        if settings.autoOpenCompleted {
-            DispatchQueue.main.async { NSWorkspace.shared.open(final) }
-        }
         if let idx = items.firstIndex(where: { $0.id == itemID }) {
             items[idx].destinationPath = final.path
             items[idx].fileName = final.lastPathComponent
         }
+        if settings.autoUnarchiveCompleted {
+            extractArchive(final, itemID: itemID)
+        }
+        if settings.autoOpenCompleted {
+            DispatchQueue.main.async { NSWorkspace.shared.open(final) }
+        }
         return final
     }
 
+    /// Kompatibilitas: panggil tanpa id item (hanya ekstrak, tanpa update UI).
     private func extractArchive(_ file: URL) {
-        let ext = file.pathExtension.lowercased()
-        guard ["zip", "tar", "gz", "bz2", "xz"].contains(ext) else { return }
-        let executable = ext == "zip" ? "/usr/bin/unzip" : "/usr/bin/tar"
-        let arguments = ext == "zip"
-            ? [file.path, "-d", file.deletingLastPathComponent().path]
-            : ["-xf", file.path, "-C", file.deletingLastPathComponent().path]
-        Task.detached {
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: executable)
-            proc.arguments = arguments
-            try? proc.run()
-            proc.waitUntilExit()
+        extractArchive(file, itemID: nil)
+    }
+
+    /// Ekstraksi otomatis memakai `ArchiveExtractor` yang memvalidasi entri
+    /// sebelum menulis. Hasil dipindahkan ke folder unduhan dan `destinationPath`
+    /// item ikut diperbarui bila ekstraksi berhasil.
+    private func extractArchive(_ file: URL, itemID: UUID?) {
+        guard ArchiveExtractor.isSupported(file) else { return }
+        let displayName = file.lastPathComponent
+        Task.detached { [weak self] in
+            do {
+                let extracted = try ArchiveExtractor.extract(
+                    archive: file, into: file.deletingLastPathComponent())
+                guard let final = extracted.first else { return }
+                // Panggil method actor-isolated, bukan `MainActor.run` yang
+                // menangkap weak self secara tidak aman dari task detached.
+                await self?.applyExtractedResult(file: file, final: final,
+                                                 itemID: itemID, displayName: displayName)
+            } catch {
+                Logger.log("ekstraksi \(displayName) gagal: \(error.localizedDescription)")
+                await MainActor.run {
+                    NotificationService.shared.notifyFailed(
+                        fileName: displayName,
+                        reason: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+                }
+            }
         }
+    }
+
+    private func applyExtractedResult(file: URL, final: URL, itemID: UUID?, displayName: String) {
+        if let itemID, let idx = items.firstIndex(where: { $0.id == itemID }) {
+            items[idx].destinationPath = final.path
+            items[idx].fileName = final.lastPathComponent
+        } else if let idx = items.firstIndex(where: {
+            $0.destinationPath == file.path || $0.fileName == displayName
+        }) {
+            items[idx].destinationPath = final.path
+            items[idx].fileName = final.lastPathComponent
+        }
+        save()
     }
 
     /// Pindahkan ke Sampah bila memungkinkan; jatuh ke hapus permanen kalau
@@ -1181,20 +1287,22 @@ final class QueueManager: ObservableObject {
     /// Gabung header item dengan default Pengaturan → Jaringan
     /// (item menang bila kunci sama).
     private func effectiveHeaders(for item: DownloadItem) -> [String: String] {
-        var h = item.headers
-        if !h.keys.contains(where: { $0.lowercased() == "user-agent" }) {
-            h["User-Agent"] = QueueManager.defaultUserAgent
-        }
+        // Case-insensitive untuk semua penggabungan: nama header HTTP tidak
+        // peka huruf, Dictionary Swift iya.
+        var h = HTTPHeaderSet(item.headers)
+        if !h.contains("user-agent") { h.set("User-Agent", QueueManager.defaultUserAgent) }
         let sc = settings.cookies.trimmingCharacters(in: .whitespacesAndNewlines)
         if !sc.isEmpty {
-            h["Cookie"] = [h["Cookie"], sc].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "; ")
+            let existing = h.get("cookie") ?? ""
+            h.set("Cookie", [existing, sc].filter { !$0.isEmpty }.joined(separator: "; "))
         }
-        if !settings.httpUsername.isEmpty, h["Authorization"] == nil {
+        if !settings.httpUsername.isEmpty, !h.contains("authorization") {
             let cred = Data("\(settings.httpUsername):\(settings.httpPassword)".utf8).base64EncodedString()
-            h["Authorization"] = "Basic \(cred)"
+            h.set("Authorization", "Basic \(cred)")
         }
-        for (k, v) in settings.customHeaders where h[k] == nil { h[k] = v }
-        return h
+        // Item menang bila kunci sama (case-insensitive).
+        for (k, v) in settings.customHeaders where !h.contains(k) { h.set(k, v) }
+        return h.dictionary
     }
 
     private func launchHTTP(item: DownloadItem) async throws {
@@ -1374,12 +1482,13 @@ final class QueueManager: ObservableObject {
             for item in items where (item.status == .downloading || item.status == .seeding)
                                       && item.engineId != nil && item.kind != .video && item.kind != .audio {
                 do {
-                    guard let st = try await aria2.status(engineId: item.engineId!) else {
+                    guard let gid = item.engineId else { continue }
+                    guard let st = try await aria2.status(engineId: gid) else {
                         // Respons RPC bukan dictionary: perlakukan seperti error,
                         // kalau tidak item macet selamanya dengan gid basi.
                         throw EngineError.rpcFailed("Status aria2 kosong.")
                     }
-                    self.rpcFailCount.removeValue(forKey: item.engineId!)
+                    self.rpcFailCount.removeValue(forKey: gid)
                         mainRun {
                             guard let idx = self.items.firstIndex(where: { $0.id == item.id }) else { return }
                             self.items[idx].totalBytes = st.totalBytes
@@ -1618,9 +1727,15 @@ final class QueueManager: ObservableObject {
 
     /// Verifikasi checksum file hasil unduhan. Kembalikan pesan bila tidak cocok.
     nonisolated static func checksumMismatch(path: String, expectedRaw: String?) -> String? {
-        guard let expected = ExpectedChecksum.parse(expectedRaw),
-              let actual = fileChecksum(path: path, algorithm: expected.algorithm),
-              actual.lowercased() != expected.hex.lowercased() else { return nil }
+        guard let expected = ExpectedChecksum.parse(expectedRaw) else { return nil }
+        // Jangan pernah menghapus file hanya karena gagal membacanya: error I/O
+        // harus melewati verifikasi, bukan menghasilkan checksum "potongan".
+        guard let actual = try? fileChecksumThrowing(path: path,
+                                                     algorithm: expected.algorithm) else {
+            Logger.log("checksum dilewati (gagal baca): \(path)")
+            return nil
+        }
+        guard actual.lowercased() != expected.hex.lowercased() else { return nil }
         return String(format: NSLocalizedString("err.checksum", value: "Checksum tidak cocok. Diharapkan %@, didapat %@.", comment: ""),
                       expected.hex, actual)
     }
@@ -1667,6 +1782,18 @@ final class QueueManager: ObservableObject {
     private func updateDockBadge() {
         let active = items.filter { $0.status == .downloading }.count
         NSApp.dockTile.badgeLabel = active > 0 ? "\(active)" : nil
+    }
+
+    /// Settings bisa berubah tiap ketikan di panel Pengaturan — tulis sekali
+    /// setelah periode tenang, bukan tiap perubahan.
+    private func scheduleSettingsSave() {
+        settingsSaveWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            Task { @MainActor in self.store.saveSettings(self.settings) }
+        }
+        settingsSaveWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
     }
 
     /// Tulis state ke disk dengan koalesensi 2 detik. Polling 0,5 dtk

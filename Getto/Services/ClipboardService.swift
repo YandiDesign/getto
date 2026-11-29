@@ -10,7 +10,9 @@ enum ClipboardService {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         let tokens = trimmed.components(separatedBy: .whitespacesAndNewlines)
-            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"'<>")) }
+            // URL sering dibungkus "(…)" atau "[…]" di teks/ Markdown;
+            // buang juga tanda tutupnya agar validasi URL tidak gagal.
+            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"'<>()[]")) }
             .filter { !$0.isEmpty }
         return tokens.filter { isDownloadableURL($0) }
     }

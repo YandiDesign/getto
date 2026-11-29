@@ -16,6 +16,25 @@ enum GettoToken {
     }()
 
     private static let lock = NSLock()
+    private static let issuedAtLock = NSLock()
+    private static var _issuedAt: Date?
+
+    /// Kapan token yang sedang dipakai dibuat (di proses ini). Bila token
+    /// dibuat proses lain, metadata file dipakai sebagai perkiraan.
+    static var issuedAt: Date? {
+        issuedAtLock.lock(); defer { issuedAtLock.unlock() }
+        if let known = _issuedAt { return known }
+        guard let raw = try? String(contentsOf: tokenURL, encoding: .utf8),
+              isValid(raw) else { return nil }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: tokenURL.path)
+        return attrs?[.modificationDate] as? Date
+    }
+
+    /// Umur token saat ini; dipakai caller untuk rotasi otomatis di masa depan.
+    static var age: TimeInterval? {
+        guard let issuedAt = issuedAt else { return nil }
+        return max(0, Date().timeIntervalSince(issuedAt))
+    }
 
     /// Token saat ini. Buat sekali bila belum ada.
     static var current: String {
@@ -25,7 +44,7 @@ enum GettoToken {
         return withLockedFile { fd in
             // Baca ulang SETELAH mengambil file lock: proses lain mungkin baru
             // saja membuat token mientras kita menunggu.
-            if let existing = read() { return existing }
+            if let existing = readLocked(fd) { return existing }
             let token = makeToken()
             write(token, to: fd)
             return token
@@ -33,6 +52,7 @@ enum GettoToken {
     }
 
     /// Ganti token (dipakai endpoint /rotate-token). Token lama langsung invalid.
+    /// Mengembalikan token baru.
     @discardableResult
     static func rotate() -> String {
         lock.lock()
@@ -44,35 +64,69 @@ enum GettoToken {
         }
     }
 
+    /// Rotasi hanya bila token sudah lebih tua dari `maxAge`.
+    /// Kembali `nil` bila belum perlu diganti.
+    @discardableResult
+    static func rotateIfOlderThan(_ maxAge: TimeInterval) -> String? {
+        guard let age = age, age >= maxAge else { return nil }
+        return rotate()
+    }
+
     /// Baca tanpa generate. Mengembalikan nil bila file absen/rusak.
+    /// Pembaikan izin dan `flock` bersama dipakai agar pembacaan tidak
+    /// bertabrakan dengan `rotate()` yang memakai `flock` eksklusif.
     static func read() -> String? {
-        guard let raw = try? String(contentsOf: tokenURL, encoding: .utf8) else { return nil }
-        let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard token.count == 64, token.allSatisfy({ $0.isHexDigit }) else { return nil }
-        return token
+        withLockedFile(exclusive: false) { fd in readLocked(fd) }
     }
 
     // MARK: - File lock lintas-proses
 
-    private static func withLockedFile<T>(_ body: (Int32) -> T) -> T {
+    private static func withLockedFile<T>(exclusive: Bool = true, _ body: (Int32) -> T) -> T {
         let parent = tokenURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
-        let fd = tokenURL.path.withCString { open($0, O_RDWR | O_CREAT, mode_t(0o600)) }
+        let flags: Int32 = exclusive ? (O_RDWR | O_CREAT) : O_RDWR
+        let fd = tokenURL.path.withCString { open($0, flags, mode_t(0o600)) }
         guard fd >= 0 else { return body(-1) }
-        flock(fd, LOCK_EX)
+        // open() tidak mengubah izin file yang SUDAH ada. Perbaiki di sini,
+        // baik jalur baca maupun jalur tulis.
+        fchmod(fd, mode_t(0o600))
+        let locked = flock(fd, exclusive ? LOCK_EX : LOCK_SH) == 0
         defer {
-            flock(fd, LOCK_UN)
+            if locked { flock(fd, LOCK_UN) }
             close(fd)
         }
+        // Tanpa lock, jangan baca/tulis: caller akan memakai jalur fallback
+        // (baca -> nil, tulis -> atomic rename) bila fd negatif dikirim.
+        guard locked else { return body(-1) }
         return body(fd)
+    }
+
+    /// Baca dari fd yang SUDAH dikunci. Jangan dipanggil tanpa lock.
+    private static func readLocked(_ fd: Int32) -> String? {
+        guard fd >= 0 else { return nil }
+        lseek(fd, 0, SEEK_SET)
+        var data = Data()
+        var chunk = [UInt8](repeating: 0, count: 256)
+        let chunkSize = chunk.count
+        while data.count <= 4096 {
+            let n = chunk.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, chunkSize) }
+            if n <= 0 { break }
+            data.append(contentsOf: chunk[..<n])
+        }
+        guard let raw = String(data: data, encoding: .utf8), isValid(raw) else { return nil }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func isValid(_ raw: String) -> Bool {
+        let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return token.count == 64 && token.allSatisfy { $0.isHexDigit }
     }
 
     /// Tulis ke file descriptor yang SUDAH dikunci. Menimpa in-place (tanpa
     /// atomic rename) supaya lock tetap melekat pada inode yang sama.
     private static func write(_ token: String, to fd: Int32) {
         guard fd >= 0 else {
-            try? token.write(to: tokenURL, atomically: true, encoding: .utf8)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tokenURL.path)
+            writeAtomically(token)
             return
         }
         let bytes = Array(token.utf8)
@@ -87,6 +141,51 @@ enum GettoToken {
             }
         }
         fchmod(fd, mode_t(0o600))
+        recordIssuedAt()
+    }
+
+    /// Fallback tanpa fd yang terkunci: tulis file sementara yang sudah 0600
+    /// sejak `open` (tidak bergantung umask), lalu rename/atomic replace.
+    private static func writeAtomically(_ token: String) {
+        let dir = tokenURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let tempURL = dir.appendingPathComponent("http-token.\(UUID().uuidString).tmp")
+        let fd = tempURL.path.withCString {
+            open($0, O_WRONLY | O_CREAT | O_EXCL, mode_t(0o600))
+        }
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        fchmod(fd, mode_t(0o600))
+        let bytes = Array(token.utf8)
+        bytes.withUnsafeBytes { raw in
+            var sent = 0
+            while sent < bytes.count {
+                let n = Darwin.write(fd, raw.baseAddress!.advanced(by: sent), bytes.count - sent)
+                if n <= 0 { break }
+                sent += n
+            }
+        }
+        fsync(fd)
+
+        let fm = FileManager.default
+        if fm.fileExists(atPath: tokenURL.path) {
+            if (try? fm.replaceItemAt(tokenURL, withItemAt: tempURL,
+                                       backupItemName: nil, options: [])) == nil {
+                try? fm.removeItem(at: tokenURL)
+                try? fm.moveItem(at: tempURL, to: tokenURL)
+            }
+        } else {
+            try? fm.moveItem(at: tempURL, to: tokenURL)
+        }
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tokenURL.path)
+        try? fm.removeItem(at: tempURL)
+        recordIssuedAt()
+    }
+
+    private static func recordIssuedAt() {
+        issuedAtLock.lock()
+        _issuedAt = Date()
+        issuedAtLock.unlock()
     }
 
     private static func makeToken() -> String {

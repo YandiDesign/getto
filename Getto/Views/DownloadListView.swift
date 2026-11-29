@@ -2,7 +2,14 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
-// MARK: - Kolom daftar: search kaca, judul, kartu unduhan, mode grid
+/// Inisial sort tabel dipisah supaya ekspresi `@State` tetap sederhana
+/// (type-checker Swift 5 mudah timeout pada literal generik panjang).
+private let gettoDefaultTableSort: [KeyPathComparator<DownloadRowModel>] = {
+    let comparator = KeyPathComparator<DownloadRowModel>(\.createdAt, order: .reverse)
+    return [comparator]
+}()
+
+// MARK: - Kolom daftar: searchable, filter lanjutan, kartu/grid/tabel
 
 struct DownloadListView: View {
     @ObservedObject var queue: QueueManager
@@ -10,223 +17,94 @@ struct DownloadListView: View {
     @Binding var selectedId: UUID?
     @Binding var detailVisible: Bool
 
+    /// UndoManager asli window macOS 13: ⌘Z / Edit → Undo memanggil jalur
+    /// yang sama dengan tombol "Urungkan" di toast.
+    @Environment(\.undoManager) private var undoManager
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     @State private var showBulkDelete = false
-    /// Snapshot item yang dicentang saat tombol tong sampah ditekan, supaya
-    /// isi sheet tidak ikut berubah bila seleksi list berubah saat sheet terbuka.
+    /// Snapshot item yang akan dihapus, diambil saat tombol ditekan.
     @State private var pendingDelete: [DownloadItem] = []
-    /// Kolom cari ini custom (bukan .searchable), jadi ⌘F memakai @FocusState.
     @FocusState private var searchFocused: Bool
+    @State private var showFilter = false
 
     // MARK: - Undo hapus dari daftar (bukan hapus file)
-    /// Salinan penuh item (status/progres/header) sebelum dihapus. `DownloadItem`
-    /// adalah struct, jadi `pendingDelete` sudah merupakan snapshot nilai.
     @State private var undoSnapshot: [DownloadItem] = []
+    /// Keanggotaan Riwayat saat penghapusan — ini yang dulu hilang saat undo.
+    @State private var undoHistoryIDs: Set<UUID> = []
     @State private var undoToHistory = false
     @State private var showUndoToast = false
     /// Token unik per toast: menggantinya membatalkan timer lama via `.task(id:)`.
     @State private var undoToken = 0
 
+    /// Sort kolom tabel kompak (disimpan lokal selama window hidup).
+    @State private var tableSort: [KeyPathComparator<DownloadRowModel>] = gettoDefaultTableSort
+
+    private var actions: DownloadRowActions { .shared }
+
     var body: some View {
-        let displayItems = vm.selection == .history ? queue.history : queue.items
-        let list = vm.filtered(displayItems)
+        let source = vm.selection == .history ? queue.history : queue.items
+        let listItems = vm.displayItems(for: source)
+        let models = listItems.map(DownloadRowModel.init)
+
         VStack(alignment: .leading, spacing: 12) {
-            // Search kaca
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundColor(.secondary)
-                    .font(.system(size: 14, weight: .medium))
-                TextField(
-                    NSLocalizedString("search.placeholder", value: "Cari atau tempel link…", comment: ""),
-                    text: $vm.searchText
-                )
-                .textFieldStyle(.plain)
-                .font(.system(size: 13.5))
-                .focused($searchFocused)
-                if !vm.searchText.isEmpty {
-                    Button { vm.searchText = "" } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundColor(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .noFocusRing()
-                    .accessibilityLabel(NSLocalizedString("common.clear", value: "Hapus", comment: ""))
-                }
-                // ⌘F: tombol tak terlihat yang mengalihkan fokus ke kolom cari.
-                // Label berupa spasi (bukan EmptyView) agar shortcut tetap
-                // terdaftar sebagai perintah menu di macOS 13.
-                Button { searchFocused = true } label: { Text(" ") }
-                    .keyboardShortcut("f", modifiers: .command)
-                    .frame(width: 0, height: 0)
-                    .opacity(0)
-                    .accessibilityHidden(true)
+            engineBanner
+            header(count: models.count)
+            if vm.hasAdvancedFilters {
+                activeFilterSummary
+                    .padding(.horizontal, 18)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.25), lineWidth: 1))
-            .shadow(color: .black.opacity(0.1), radius: 8, y: 4)
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
-
-            // Mesin unduh gagal start: beri jalan keluar, jangan diam saja.
-            if let engineError = queue.engineError {
-                HStack(spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)
-                    Text(engineError).font(.system(size: 11.5)).lineLimit(2)
-                    Spacer(minLength: 4)
-                    Button(NSLocalizedString("common.retry", value: "Coba Lagi", comment: "")) {
-                        queue.retryEngineNow()
-                    }
-                    .font(.caption).noFocusRing()
-                }
-                .padding(10)
-                .glassCard(radius: 12, tint: .orange, showStroke: false)
-                .padding(.horizontal, 16)
-            }
-
-            // Judul + toggle
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(vm.selectionMode ? vm.selectionSubtitle() : vm.title())
-                        .font(.system(size: 20, weight: .bold, design: .rounded))
-                        .lineLimit(1)
-                    Text(listSubtitle(count: list.count))
-                        .font(.system(size: 12))
-                        .foregroundColor(.secondary)
-                }
-                Spacer()
-                HStack(spacing: 6) {
-                    if vm.selectionMode {
-                        selectionDoneButton
-                    } else {
-                        SortMenuButton(vm: vm)
-                        layoutButton(grid: false, icon: "list.bullet")
-                        layoutButton(grid: true, icon: "square.grid.2x2")
-                        selectModeButton
-                    }
-                }
-                .padding(3)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Color.white.opacity(0.22), lineWidth: 1))
-            }
-            .padding(.horizontal, 18)
-
-            // Isi
-            if list.isEmpty {
-                emptyState
-            } else if vm.layoutGrid {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                        ForEach(list) { item in
-                            DownloadTile(
-                                item: item,
-                                queue: queue,
-                                selected: selectedId == item.id,
-                                selectionMode: vm.selectionMode,
-                                checked: vm.isChecked(item),
-                                onAccessibilitySelect: { handleAccessibilitySelect(item) }
-                            )
-                            .onTapGesture { handleTap(item) }
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 16)
-                }
-                .scrollContentBackground(.hidden)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 12) {
-                        ForEach(list) { item in
-                            DownloadCard(
-                                item: item,
-                                queue: queue,
-                                selected: selectedId == item.id,
-                                selectionMode: vm.selectionMode,
-                                checked: vm.isChecked(item),
-                                onAccessibilitySelect: { handleAccessibilitySelect(item) }
-                            )
-                            .onTapGesture { handleTap(item) }
-                            .onDrag { NSItemProvider(object: item.id.uuidString as NSString) }
-                            .onDrop(of: [.text], isTargeted: nil) { providers in
-                                guard let provider = providers.first else { return false }
-                                provider.loadObject(ofClass: NSString.self) { object, _ in
-                                    guard let id = object as? String,
-                                          let dragged = queue.items.first(where: { $0.id.uuidString == id }) else { return }
-                                    DispatchQueue.main.async { queue.move(dragged, before: item) }
-                                }
-                                return true
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 16)
-                }
-                .scrollContentBackground(.hidden)
-            }
-
-            // Baris aksi diletakkan sebagai elemen layout (bukan .overlay):
-            // dengan .overlay, kartu yang ada di balik tombol tong sampah
-            // tetap menerima klik sehingga tombolnya tidak bisa ditekan.
-            if vm.selectionMode && !displayItems.isEmpty {
-                selectionBar
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 14)
-                    .padding(.top, 6)
-            }
-
-            // Toast diletakkan sebagai elemen layout DI BAWAH selection bar,
-            // bukan overlay, supaya tidak pernah menutup tombol/tombol aksi.
-            if showUndoToast {
-                undoToast
-                    .task(id: undoToken) {
-                        try? await Task.sleep(nanoseconds: 5_000_000_000)
-                        // Task otomatis dibatalkan saat view toast hilang
-                        // (view hilang / token berubah / Undo ditekan).
-                        guard !Task.isCancelled else { return }
-                        await MainActor.run {
-                            showUndoToast = false
-                            undoSnapshot = []
-                        }
-                    }
-            }
+            content(models: models)
+            bottomAreas(source: source)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(.easeInOut(duration: 0.18), value: vm.selectionMode)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: vm.selectionMode)
+        // MARK: searchable (⌘F asli dari sistem + CommandMenu "Find" di GettoApp)
+        .searchable(text: $vm.searchText, placement: .toolbar,
+                    prompt: Text(NSLocalizedString("search.placeholder", value: "Cari atau tempel link…", comment: "")))
+        // Jangkar fokus tak terlihat: CommandMenu Find menyalakan ini.
+        .background(
+            TextField("", text: $vm.searchText)
+                .textFieldStyle(.plain)
+                .focused($searchFocused)
+                .frame(width: 0, height: 0)
+                .opacity(0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        )
+        .onReceive(NotificationCenter.default.publisher(for: .gettoFocusSearch)) { _ in
+            searchFocused = true
+        }
         .sheet(isPresented: $showBulkDelete) {
             DeleteDownloadsSheet(
                 targets: pendingDelete,
-                onDeleteFiles: {
-                    // Berkas masuk Sampah -> TIDAK ada undo.
-                    let targets = pendingDelete
-                    let toHistory = vm.selection == .history
-                    if toHistory { queue.removeFromHistory(targets, deleteFiles: true) }
-                    else { queue.cancel(targets, deleteFiles: true) }
-                    discardUndo()
-                    afterBulkDelete()
-                },
-                onRemoveFromList: {
-                    // Snapshot diambil SEBELUM penghapusan: struct value, jadi
-                    // status/progres/prioritas/jadwal/header tetap utuh.
-                    let snapshot = pendingDelete
-                    let toHistory = vm.selection == .history
-                    if toHistory { queue.removeFromHistory(snapshot) }
-                    else { queue.cancel(snapshot, deleteFiles: false) }
-                    afterBulkDelete()
-                    showUndo(snapshot: snapshot, toHistory: toHistory)
-                }
+                onDeleteFiles: { removeItems(pendingDelete, deleteFiles: true) },
+                onRemoveFromList: { removeItems(pendingDelete, deleteFiles: false) }
             )
         }
+        .onChange(of: source) { newValue in vm.refreshDisplayItems(newValue) }
+        .onChange(of: vm.searchText) { _ in vm.refreshDisplayItems(source) }
+        .onChange(of: vm.selection) { newValue in
+            vm.refreshDisplayItems(source)
+            if newValue == .history { vm.exitSelectionMode() }
+        }
+        .onChange(of: vm.sortOrder) { _ in vm.refreshDisplayItems(source) }
+        .onChange(of: vm.filterSite) { _ in vm.refreshDisplayItems(source) }
+        .onChange(of: vm.filterFromDate) { _ in vm.refreshDisplayItems(source) }
+        .onChange(of: vm.filterToDate) { _ in vm.refreshDisplayItems(source) }
+        .onChange(of: vm.filterMinSize) { _ in vm.refreshDisplayItems(source) }
+        .onChange(of: vm.filterMaxSize) { _ in vm.refreshDisplayItems(source) }
         .onChange(of: queue.items) { newValue in
             if vm.selection != .history { vm.pruneSelection(newValue) }
         }
         .onChange(of: queue.history) { newValue in
             if vm.selection == .history { vm.pruneSelection(newValue) }
         }
-        // Mode pilih tidak berlaku di Riwayat: bersihkan centang saat pindah.
-        .onChange(of: vm.selection) { newValue in
-            if newValue == .history { vm.exitSelectionMode() }
+        .onChange(of: vm.selectedIds) { ids in
+            if vm.layout == .table, !vm.selectionMode, let first = ids.first { selectedId = first }
         }
         .onAppear {
+            vm.refreshDisplayItems(source)
             if vm.selection == .history { vm.exitSelectionMode() }
         }
         .sheet(item: $queue.torrentSelection) { state in
@@ -239,7 +117,181 @@ struct DownloadListView: View {
         }
     }
 
-    // MARK: - Aksi ketuk
+    // MARK: - Potongan body (dipisah agar type-checker tidak timeout)
+
+    @ViewBuilder
+    private var engineBanner: some View {
+        if let engineError = queue.engineError {
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)
+                Text(engineError).font(.caption).lineLimit(2)
+                Spacer(minLength: 4)
+                Button(NSLocalizedString("common.retry", value: "Coba Lagi", comment: "")) {
+                    queue.retryEngineNow()
+                }
+                .font(.caption).noFocusRing()
+            }
+            .padding(10)
+            .glassCard(radius: 12, tint: .orange, showStroke: false)
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private func header(count: Int) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(vm.selectionMode ? vm.selectionSubtitle() : vm.title())
+                    .font(gettoFont(20, weight: .bold, design: .rounded))
+                    .lineLimit(1)
+                Text(listSubtitle(count: count))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
+            HStack(spacing: 6) {
+                if vm.selectionMode {
+                    selectionDoneButton
+                } else {
+                    SortMenuButton(vm: vm)
+                    filterButton
+                    ForEach(DownloadLayout.allCases, id: \.self) { layout in
+                        layoutButton(layout)
+                    }
+                    selectModeButton
+                }
+            }
+            .padding(3)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Color.white.opacity(0.22), lineWidth: 1))
+        }
+        .padding(.horizontal, 18)
+    }
+
+    @ViewBuilder
+    private func content(models: [DownloadRowModel]) -> some View {
+        if models.isEmpty {
+            emptyState
+        } else if vm.layout == .grid {
+            gridContent(models)
+        } else if vm.layout == .table {
+            compactTable(models)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 16)
+        } else {
+            listContent(models)
+        }
+    }
+
+    private func gridContent(_ models: [DownloadRowModel]) -> some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                ForEach(models) { model in
+                    DownloadTile(
+                        model: model,
+                        selected: selectedId == model.id,
+                        selectionMode: vm.selectionMode,
+                        checked: vm.isCheckedId(model.id),
+                        onAccessibilitySelect: { handleAccessibilitySelect(model) },
+                        onRequestDelete: { requestDelete($0) }
+                    )
+                    .onTapGesture { handleTap(model) }
+                    .onDrag { NSItemProvider(object: model.id.uuidString as NSString) }
+                    .onDrop(of: [.text], isTargeted: nil) { providers in
+                        dropRow(providers, into: model.id)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 16)
+        }
+        .scrollContentBackground(.hidden)
+    }
+
+    private func listContent(_ models: [DownloadRowModel]) -> some View {
+        ScrollView {
+            LazyVStack(spacing: 12) {
+                ForEach(models) { model in
+                    DownloadCard(
+                        model: model,
+                        selected: selectedId == model.id,
+                        selectionMode: vm.selectionMode,
+                        checked: vm.isCheckedId(model.id),
+                        onAccessibilitySelect: { handleAccessibilitySelect(model) },
+                        onRequestDelete: { requestDelete($0) }
+                    )
+                    .onTapGesture { handleTap(model) }
+                    .onDrag { NSItemProvider(object: model.id.uuidString as NSString) }
+                    .onDrop(of: [.text], isTargeted: nil) { providers in
+                        dropRow(providers, into: model.id)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 16)
+        }
+        .scrollContentBackground(.hidden)
+    }
+
+    private func dropRow(_ providers: [NSItemProvider], into targetID: UUID) -> Bool {
+        guard let provider = providers.first else { return false }
+        provider.loadObject(ofClass: NSString.self) { object, _ in
+            guard let id = object as? String, let dragged = UUID(uuidString: id) else { return }
+            DispatchQueue.main.async { actions.move(dragged, before: targetID) }
+        }
+        return true
+    }
+
+    @ViewBuilder
+    private func bottomAreas(source: [DownloadItem]) -> some View {
+        // Baris aksi sebagai elemen layout (bukan overlay) agar tidak
+        // menutup klik kartu di bawahnya.
+        if !vm.selectedIds.isEmpty && (vm.selectionMode || vm.layout == .table) && !source.isEmpty {
+            selectionBar
+                .padding(.horizontal, 16)
+                .padding(.bottom, 14)
+                .padding(.top, 6)
+        }
+        if showUndoToast {
+            undoToast
+                .task(id: undoToken) {
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        showUndoToast = false
+                        undoSnapshot = []
+                        undoHistoryIDs = []
+                    }
+                }
+        }
+    }
+
+    // MARK: - Satu jalur penghapusan untuk kartu/tile/menu/massal
+
+    private func requestDelete(_ model: DownloadRowModel) {
+        guard let item = actions.resolved(model.id) else { return }
+        pendingDelete = [item]
+        showBulkDelete = true
+    }
+
+    /// Snapshot diambil SEBELUM penghapusan. `DownloadItem` adalah struct,
+    /// jadi status/progres/jadwal/header tetap utuh untuk undo. Keanggotaan
+    /// Riwayat juga disimpan (bug lama: undo selalu memulihkan `items` saja).
+    private func removeItems(_ targets: [DownloadItem], deleteFiles: Bool) {
+        guard !targets.isEmpty else { return }
+        let toHistory = vm.selection == .history
+        let historyIDs = Set(queue.history.filter { item in targets.contains { $0.id == item.id } }.map(\.id))
+        if deleteFiles {
+            // Berkas masuk Sampah -> sengaja TIDAK ada undo.
+            if toHistory { queue.removeFromHistory(targets, deleteFiles: true) }
+            else { queue.cancel(targets, deleteFiles: true) }
+            discardUndo()
+        } else {
+            if toHistory { queue.removeFromHistory(targets) }
+            else { queue.cancel(targets, deleteFiles: false) }
+            showUndo(snapshot: targets, historyIDs: historyIDs, toHistory: toHistory)
+        }
+        afterBulkDelete()
+    }
 
     private func afterBulkDelete() {
         pendingDelete = []
@@ -249,55 +301,142 @@ struct DownloadListView: View {
 
     // MARK: - Undo helper
 
-    private func showUndo(snapshot: [DownloadItem], toHistory: Bool) {
+    private func showUndo(snapshot: [DownloadItem], historyIDs: Set<UUID>, toHistory: Bool) {
         guard !snapshot.isEmpty else { return }
         undoSnapshot = snapshot
+        undoHistoryIDs = historyIDs
         undoToHistory = toHistory
         undoToken += 1
-        withAnimation(.easeInOut(duration: 0.18)) { showUndoToast = true }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { showUndoToast = true }
+
+        let q = queue
+        DeleteUndoCoordinator.shared.register(undoManager: undoManager) {
+            DeleteUndoCoordinator.restore(snapshot: snapshot,
+                                          historyIDs: historyIDs,
+                                          toHistory: toHistory,
+                                          queue: q)
+        }
     }
 
     private func discardUndo() {
-        // Token berubah -> .task timer lama dibatalkan; toast pasti hilang.
         undoToken += 1
         showUndoToast = false
         undoSnapshot = []
+        undoHistoryIDs = []
+        DeleteUndoCoordinator.shared.clear()
     }
 
     private func performUndo() {
-        let snapshot = undoSnapshot
-        guard !snapshot.isEmpty else { return }
-        // Kembali ke tempat asal saat penghapusan (vm.selection == .history
-        // pada saat itu), bukan kategori yang sedang aktif sekarang.
-        queue.restoreDeleted(snapshot, toHistory: undoToHistory)
+        guard !undoSnapshot.isEmpty else { return }
+        DeleteUndoCoordinator.restore(snapshot: undoSnapshot,
+                                      historyIDs: undoHistoryIDs,
+                                      toHistory: undoToHistory,
+                                      queue: queue)
         discardUndo()
         selectedId = nil
     }
 
-    private func handleTap(_ item: DownloadItem) {
+    // MARK: - Aksi ketuk
+
+    private func handleTap(_ model: DownloadRowModel) {
         if vm.selectionMode {
-            vm.toggleCheck(item)
+            vm.toggleCheckId(model.id)
         } else {
-            select(item)
+            select(model)
         }
     }
 
-    /// Aksi VoiceOver "Buka detail": pilih item (atau centang saat mode pilih)
-    /// dan pastikan panel detail terlihat.
-    private func handleAccessibilitySelect(_ item: DownloadItem) {
+    private func handleAccessibilitySelect(_ model: DownloadRowModel) {
         if vm.selectionMode {
-            vm.toggleCheck(item)
+            vm.toggleCheckId(model.id)
         } else {
-            select(item)
+            select(model)
             detailVisible = true
         }
     }
 
-    private func select(_ item: DownloadItem) {
-        selectedId = item.id
-        // Lepas fokus dari kontrol/teks agar Space berikutnya = Quick Look,
-        // bukan mengaktifkan tombol atau mengetik di kolom cari.
+    private func select(_ model: DownloadRowModel) {
+        selectedId = model.id
         NSApp.keyWindow?.makeFirstResponder(nil)
+    }
+
+    // MARK: - Tabel kompak (sortable + multi-select)
+
+    @ViewBuilder
+    private func compactTable(_ models: [DownloadRowModel]) -> some View {
+        Table(models, selection: $vm.selectedIds, sortOrder: $tableSort) {
+            TableColumn(NSLocalizedString("detail.fileName", value: "Nama file", comment: ""), value: \.name) { model in
+                HStack(spacing: 8) {
+                    FileTile(fileName: model.name, size: 24)
+                    Text(model.name).lineLimit(1).truncationMode(.middle)
+                    if model.isScheduled {
+                        Image(systemName: "calendar").foregroundColor(.purple)
+                            .help(NSLocalizedString("badge.scheduled", value: "Dijadwalkan", comment: ""))
+                    }
+                    if model.isLimited {
+                        Image(systemName: "gauge.with.needle").foregroundColor(.orange)
+                            .help(NSLocalizedString("badge.limited", value: "Ada batas kecepatan", comment: ""))
+                    }
+                    if model.hasChecksum {
+                        Image(systemName: "checksum").foregroundColor(.green)
+                            .help(NSLocalizedString("badge.checksum", value: "Ada checksum", comment: ""))
+                    }
+                }
+            }
+            .width(260)
+            TableColumn(NSLocalizedString("detail.status", value: "Status", comment: ""), value: \.statusText)
+            TableColumn(NSLocalizedString("detail.size", value: "Ukuran", comment: ""), value: \.totalBytes) {
+                Text(formatBytes($0.totalBytes))
+            }
+            TableColumn(NSLocalizedString("detail.progress", value: "Progres", comment: ""), value: \.progress) {
+                Text(String(format: "%.0f%%", $0.progress * 100))
+            }
+            TableColumn(NSLocalizedString("detail.speed", value: "Kecepatan", comment: ""), value: \.speed) {
+                Text(formatSpeed($0.speed))
+            }
+            TableColumn("ETA", value: \.eta) { Text(formatETA($0.eta)) }
+        }
+        .frame(minHeight: 260)
+    }
+
+    // MARK: - Filter lanjutan
+
+    private var filterButton: some View {
+        Button { showFilter.toggle() } label: {
+            Image(systemName: "line.3.horizontal.decrease.circle")
+                .font(gettoFont(13, weight: .medium))
+                .foregroundColor(vm.hasAdvancedFilters ? .white : .secondary)
+                .frame(width: 36, height: 30)
+                .contentShape(Rectangle())
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(vm.hasAdvancedFilters ? Color.blue : Color.clear)
+                )
+        }
+        .buttonStyle(.plain)
+        .noFocusRing()
+        .popover(isPresented: $showFilter, arrowEdge: .top) {
+            AdvancedFilterPanel(vm: vm)
+        }
+        .help(NSLocalizedString("filter.title", value: "Filter lanjutan", comment: ""))
+        .accessibilityLabel(NSLocalizedString("filter.title", value: "Filter lanjutan", comment: ""))
+    }
+
+    private var activeFilterSummary: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "line.3.horizontal.decrease.circle.fill")
+                .foregroundColor(.blue).font(.caption)
+            Text(NSLocalizedString("filter.active", value: "Filter lanjutan aktif", comment: ""))
+                .font(.caption).foregroundColor(.secondary)
+            Spacer()
+            Button(NSLocalizedString("filter.reset", value: "Kosongkan filter", comment: "")) {
+                vm.resetAdvancedFilters()
+            }
+            .font(.caption).noFocusRing()
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 
     // MARK: - Mode pilih
@@ -305,7 +444,7 @@ struct DownloadListView: View {
     private var selectModeButton: some View {
         Button { vm.enterSelectionMode() } label: {
             Image(systemName: "checklist")
-                .font(.system(size: 13, weight: .medium))
+                .font(gettoFont(13, weight: .medium))
                 .foregroundColor(.secondary)
                 .frame(width: 36, height: 30)
                 .contentShape(Rectangle())
@@ -320,7 +459,7 @@ struct DownloadListView: View {
     private var selectionDoneButton: some View {
         Button { vm.exitSelectionMode() } label: {
             Text(NSLocalizedString("select.done", value: "Selesai", comment: ""))
-                .font(.system(size: 12.5, weight: .semibold))
+                .font(gettoFont(12.5, weight: .semibold))
                 .foregroundColor(.primary)
                 .padding(.horizontal, 10)
                 .frame(height: 30)
@@ -333,7 +472,7 @@ struct DownloadListView: View {
 
     private var selectionBar: some View {
         let shown = vm.selection == .history ? queue.history : queue.items
-        let list = vm.filtered(shown)
+        let list = vm.filteredAdvanced(shown)
         let checked = vm.checkedItems(from: shown)
         let allOn = vm.allChecked(in: list)
         return HStack(spacing: 10) {
@@ -343,7 +482,7 @@ struct DownloadListView: View {
                 Text(allOn
                      ? NSLocalizedString("select.none", value: "Batal Pilih", comment: "")
                      : NSLocalizedString("select.all", value: "Pilih Semua", comment: ""))
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(gettoFont(12, weight: .semibold))
                     .foregroundColor(.primary)
                     .padding(.horizontal, 10)
                     .frame(height: 28)
@@ -353,18 +492,17 @@ struct DownloadListView: View {
             .noFocusRing()
 
             Text(checkedCountText(checked.count))
-                .font(.system(size: 11.5))
+                .font(.caption)
                 .foregroundColor(.secondary)
                 .lineLimit(1)
 
             Spacer(minLength: 8)
 
-            // Aksi massal untuk semua item yang dicentang.
             Menu {
                 batchMenuContent(checked)
             } label: {
                 Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(gettoFont(15, weight: .semibold))
                     .foregroundColor(.primary)
                     .frame(width: 28, height: 28)
                     .contentShape(Rectangle())
@@ -382,7 +520,7 @@ struct DownloadListView: View {
                 }
             } label: {
                 Image(systemName: "trash")
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(gettoFont(12.5, weight: .semibold))
                     .foregroundColor(.white)
                     .frame(width: 32, height: 28)
                     .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.red))
@@ -405,8 +543,6 @@ struct DownloadListView: View {
         String(format: NSLocalizedString("select.count", value: "%d dipilih", comment: ""), count)
     }
 
-    // MARK: - Aksi massal
-
     @ViewBuilder
     private func batchMenuContent(_ checked: [DownloadItem]) -> some View {
         Button {
@@ -426,42 +562,30 @@ struct DownloadListView: View {
         }
         Divider()
         Menu {
-            Button {
-                applyBatch { queue.setPriority(checked, priority: 0) }
-            } label: {
+            Button { applyBatch { queue.setPriority(checked, priority: 0) } } label: {
                 Text(NSLocalizedString("priority.high", value: "Tinggi", comment: ""))
             }
-            Button {
-                applyBatch { queue.setPriority(checked, priority: 1) }
-            } label: {
+            Button { applyBatch { queue.setPriority(checked, priority: 1) } } label: {
                 Text(NSLocalizedString("priority.normal", value: "Normal", comment: ""))
             }
-            Button {
-                applyBatch { queue.setPriority(checked, priority: 2) }
-            } label: {
+            Button { applyBatch { queue.setPriority(checked, priority: 2) } } label: {
                 Text(NSLocalizedString("priority.low", value: "Rendah", comment: ""))
             }
         } label: {
             Label(NSLocalizedString("batch.priority", value: "Ubah Prioritas", comment: ""), systemImage: "flame")
         }
         Menu {
-            Button {
-                applyBatch { queue.schedule(checked, at: tomorrowMorning()) }
-            } label: {
+            Button { applyBatch { queue.schedule(checked, at: tomorrowMorning()) } } label: {
                 Text(NSLocalizedString("batch.tomorrow", value: "Mulai Besok", comment: ""))
             }
-            Button {
-                applyBatch { queue.schedule(checked, at: nil) }
-            } label: {
+            Button { applyBatch { queue.schedule(checked, at: nil) } } label: {
                 Text(NSLocalizedString("batch.noSchedule", value: "Tanpa Jadwal", comment: ""))
             }
         } label: {
             Label(NSLocalizedString("batch.schedule", value: "Jadwalkan", comment: ""), systemImage: "calendar")
         }
         Divider()
-        Button {
-            vm.exitSelectionMode()
-        } label: {
+        Button { vm.exitSelectionMode() } label: {
             Label(NSLocalizedString("batch.deselect", value: "Batalkan Pilihan", comment: ""), systemImage: "xmark.circle")
         }
     }
@@ -480,29 +604,34 @@ struct DownloadListView: View {
         return Calendar.current.date(from: comps) ?? Date().addingTimeInterval(86_400)
     }
 
-    private func layoutButton(grid: Bool, icon: String) -> some View {
-        Button { vm.layoutGrid = grid } label: {
-            Image(systemName: icon)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundColor(vm.layoutGrid == grid ? .white : .secondary)
+    private func layoutButton(_ layout: DownloadLayout) -> some View {
+        let active = vm.layout == layout
+        return Button { vm.layout = layout } label: {
+            Image(systemName: layout.icon)
+                .font(gettoFont(13, weight: .medium))
+                .foregroundColor(active ? .white : .secondary)
                 .frame(width: 36, height: 30)
                 .contentShape(Rectangle())
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(vm.layoutGrid == grid ? Color.blue : Color.clear)
+                        .fill(active ? Color.blue : Color.clear)
                 )
-                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .noFocusRing()
-        .help(grid
-            ? NSLocalizedString("layout.grid", value: "Tampilan grid", comment: "")
-            : NSLocalizedString("layout.list", value: "Tampilan daftar", comment: ""))
+        .help(layoutHelp(layout))
+    }
+
+    private func layoutHelp(_ layout: DownloadLayout) -> String {
+        switch layout {
+        case .list: return NSLocalizedString("layout.list", value: "Tampilan daftar", comment: "")
+        case .grid: return NSLocalizedString("layout.grid", value: "Tampilan grid", comment: "")
+        case .table: return NSLocalizedString("layout.table", value: "Tampilan tabel kompak", comment: "")
+        }
     }
 
     private func listSubtitle(count: Int) -> String {
         let active = queue.items.filter { $0.status == .downloading }.count
-        // Pakai terjemahan bundle (bahasa in-app), bukan Locale.preferredLanguages.
         if active > 0 {
             return String(format: NSLocalizedString("list.subtitle.active", value: "%d item • %d sedang berjalan", comment: ""),
                           count, active)
@@ -515,17 +644,17 @@ struct DownloadListView: View {
     private var undoToast: some View {
         HStack(spacing: 10) {
             Image(systemName: "arrow.uturn.backward.circle.fill")
-                .font(.system(size: 15))
+                .font(gettoFont(15))
                 .foregroundColor(.accentColor)
                 .accessibilityHidden(true)
             Text(NSLocalizedString("undo.message", value: "Unduhan dihapus dari daftar.", comment: ""))
-                .font(.system(size: 12))
+                .font(.caption)
                 .foregroundColor(.primary)
                 .lineLimit(1)
             Spacer(minLength: 6)
             Button { performUndo() } label: {
                 Text(NSLocalizedString("undo.action", value: "Urungkan", comment: ""))
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(gettoFont(12, weight: .semibold))
                     .foregroundColor(.accentColor)
                     .padding(.horizontal, 10)
                     .frame(height: 28)
@@ -559,18 +688,12 @@ struct DownloadListView: View {
             return NSLocalizedString("list.empty.search", value: "Tidak ada hasil pencarian.", comment: "")
         }
         switch vm.selection {
-        case .history:
-            return NSLocalizedString("list.empty.history", value: "Riwayat masih kosong.", comment: "")
-        case .failed:
-            return NSLocalizedString("list.empty.failed", value: "Tidak ada unduhan yang gagal.", comment: "")
-        case .active:
-            return NSLocalizedString("list.empty.active", value: "Tidak ada unduhan yang sedang berjalan.", comment: "")
-        case .queued:
-            return NSLocalizedString("list.empty.queued", value: "Tidak ada unduhan dalam antrean.", comment: "")
-        case .completed:
-            return NSLocalizedString("list.empty.completed", value: "Belum ada unduhan yang selesai.", comment: "")
-        default:
-            return NSLocalizedString("list.empty", value: "Belum ada unduhan. Tekan + atau ⌘N untuk menambah.", comment: "")
+        case .history: return NSLocalizedString("list.empty.history", value: "Riwayat masih kosong.", comment: "")
+        case .failed: return NSLocalizedString("list.empty.failed", value: "Tidak ada unduhan yang gagal.", comment: "")
+        case .active: return NSLocalizedString("list.empty.active", value: "Tidak ada unduhan yang sedang berjalan.", comment: "")
+        case .queued: return NSLocalizedString("list.empty.queued", value: "Tidak ada unduhan dalam antrean.", comment: "")
+        case .completed: return NSLocalizedString("list.empty.completed", value: "Belum ada unduhan yang selesai.", comment: "")
+        default: return NSLocalizedString("list.empty", value: "Belum ada unduhan. Tekan + atau ⌘N untuk menambah.", comment: "")
         }
     }
 
@@ -589,17 +712,83 @@ struct DownloadListView: View {
         VStack(spacing: 10) {
             Spacer()
             Image(systemName: emptyStateIcon)
-                .font(.system(size: 40, weight: .light))
+                .font(gettoFont(40, weight: .light))
                 .foregroundColor(.secondary.opacity(0.8))
                 .accessibilityHidden(true)
             Text(emptyStateMessage)
-                .font(.system(size: 13))
+                .font(.body)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 32)
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+// MARK: - Panel filter lanjutan
+
+struct AdvancedFilterPanel: View {
+    @ObservedObject var vm: DownloadListViewModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(NSLocalizedString("filter.title", value: "Filter lanjutan", comment: ""))
+                .font(.headline)
+            HStack {
+                Text(NSLocalizedString("filter.site", value: "Situs", comment: ""))
+                    .frame(width: 70, alignment: .leading)
+                TextField(NSLocalizedString("filter.siteHint", value: "cth. youtube", comment: ""), text: $vm.filterSite)
+                    .textFieldStyle(.roundedBorder)
+            }
+            HStack {
+                Text(NSLocalizedString("filter.from", value: "Dari", comment: ""))
+                    .frame(width: 70, alignment: .leading)
+                DatePicker("", selection: Binding(
+                    get: { vm.filterFromDate ?? Date(timeIntervalSince1970: 0) },
+                    set: { vm.filterFromDate = $0 }), displayedComponents: .date)
+                    .labelsHidden()
+                Toggle(NSLocalizedString("filter.any", value: "Semua", comment: ""), isOn: Binding(
+                    get: { vm.filterFromDate == nil },
+                    set: { vm.filterFromDate = $0 ? nil : Date() }))
+                    .labelsHidden()
+            }
+            HStack {
+                Text(NSLocalizedString("filter.to", value: "Sampai", comment: ""))
+                    .frame(width: 70, alignment: .leading)
+                DatePicker("", selection: Binding(
+                    get: { vm.filterToDate ?? Date() },
+                    set: { vm.filterToDate = $0 }), displayedComponents: .date)
+                    .labelsHidden()
+                Toggle(NSLocalizedString("filter.any", value: "Semua", comment: ""), isOn: Binding(
+                    get: { vm.filterToDate == nil },
+                    set: { vm.filterToDate = $0 ? nil : Date() }))
+                    .labelsHidden()
+            }
+            HStack {
+                Text(NSLocalizedString("filter.size", value: "Ukuran (MB)", comment: ""))
+                    .frame(width: 70, alignment: .leading)
+                TextField("0", value: Binding(
+                    get: { vm.filterMinSize / 1_048_576 },
+                    set: { vm.filterMinSize = max(0, $0) * 1_048_576 }), formatter: NumberFormatter())
+                    .frame(width: 70)
+                Text("—")
+                TextField("0", value: Binding(
+                    get: { vm.filterMaxSize / 1_048_576 },
+                    set: { vm.filterMaxSize = $0 > 0 ? max(0, $0) * 1_048_576 : 0 }), formatter: NumberFormatter())
+                    .frame(width: 70)
+            }
+            HStack {
+                Spacer()
+                Button(NSLocalizedString("filter.reset", value: "Kosongkan filter", comment: "")) {
+                    vm.resetAdvancedFilters()
+                }
+                .noFocusRing()
+            }
+        }
+        .font(.callout)
+        .padding(14)
+        .frame(minWidth: 300)
     }
 }
 
@@ -612,7 +801,7 @@ struct SortMenuButton: View {
     var body: some View {
         Button { showMenu.toggle() } label: {
             Image(systemName: "arrow.up.arrow.down")
-                .font(.system(size: 13, weight: .medium))
+                .font(gettoFont(13, weight: .medium))
                 .foregroundColor(.secondary)
                 .frame(width: 36, height: 30)
                 .contentShape(Rectangle())
@@ -622,7 +811,7 @@ struct SortMenuButton: View {
         .popover(isPresented: $showMenu, arrowEdge: .top) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(NSLocalizedString("sort.title", value: "Urutkan", comment: ""))
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.caption.weight(.semibold))
                     .foregroundColor(.secondary)
                     .padding(.horizontal, 8)
                     .padding(.top, 4)
@@ -632,13 +821,11 @@ struct SortMenuButton: View {
                         showMenu = false
                     } label: {
                         HStack {
-                            Text(o.label)
-                                .font(.system(size: 13))
-                                .foregroundColor(.primary)
+                            Text(o.label).font(.body).foregroundColor(.primary)
                             Spacer()
                             if vm.sortOrder == o {
                                 Image(systemName: "checkmark")
-                                    .font(.system(size: 12, weight: .semibold))
+                                    .font(.caption.weight(.semibold))
                                     .foregroundColor(.blue)
                             }
                         }
@@ -660,50 +847,54 @@ struct SortMenuButton: View {
     }
 }
 
-// MARK: - Kartu baris unduhan
+// MARK: - Kartu baris unduhan (Equatable: hanya model yang berubah yang gambar ulang)
 
-struct DownloadCard: View {
-    let item: DownloadItem
-    @ObservedObject var queue: QueueManager
+struct DownloadCard: View, Equatable {
+    let model: DownloadRowModel
     var selected: Bool
     var selectionMode: Bool = false
     var checked: Bool = false
-    /// VoiceOver "Buka detail": pilih item / centang saat mode pilih.
-    var onAccessibilitySelect: () -> Void = {}
+    let actions: DownloadRowActions = .shared
+    var onAccessibilitySelect: () -> Void
+    var onRequestDelete: (DownloadRowModel) -> Void
 
-    @State private var showDeleteSheet = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var compactType = false
 
     private var highlighted: Bool { selectionMode ? checked : selected }
 
+    static func == (lhs: DownloadCard, rhs: DownloadCard) -> Bool {
+        lhs.model == rhs.model && lhs.selected == rhs.selected
+            && lhs.selectionMode == rhs.selectionMode && lhs.checked == rhs.checked
+            && lhs.actions === rhs.actions
+    }
+
     var body: some View {
         HStack(spacing: 12) {
-            if selectionMode {
-                checkmark
-            }
+            if selectionMode { checkmark }
             thumb
             VStack(alignment: .leading, spacing: 5) {
-                Text(item.fileName)
-                    .font(.system(size: 13.5, weight: .semibold))
+                Text(model.name)
+                    .font(gettoFont(13.5, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
-                if item.status == .downloading {
+                if model.status == .downloading {
                     HStack(spacing: 8) {
-                        CapsuleProgressBar(progress: item.progress)
-                        Text("\(Int(item.progress * 100))%")
-                            .font(.system(size: 11, weight: .semibold))
+                        CapsuleProgressBar(progress: model.progress)
+                        Text("\(Int(model.progress * 100))%")
+                            .font(.caption.weight(.semibold))
                             .foregroundColor(.secondary)
                             .frame(width: 34, alignment: .trailing)
                     }
                 }
-                Text(itemSubtitleLine(item))
-                    .font(.system(size: 11))
+                Text(model.subtitleLine)
+                    .font(.caption)
                     .foregroundColor(.secondary)
-                    .lineLimit(item.status == .failed ? 2 : 1)
+                    .lineLimit(model.status == .failed ? 2 : 1)
+                badgeRow
             }
             Spacer(minLength: 6)
-            if !selectionMode {
-                trailing
-            }
+            if !selectionMode { trailing }
         }
         .padding(12)
         .glassCard(tint: highlighted ? .accentColor : nil, showStroke: highlighted)
@@ -712,25 +903,48 @@ struct DownloadCard: View {
                 .strokeBorder(highlighted ? Color.accentColor.opacity(0.9) : Color.clear, lineWidth: 1.5)
         )
         .optionalContextMenu(enabled: !selectionMode) {
-            DownloadContextMenuItems(item: item, queue: queue, showDeleteSheet: $showDeleteSheet)
+            DownloadContextMenuItems(model: model, onRequestDelete: onRequestDelete)
         }
-        .sheet(isPresented: $showDeleteSheet) {
-            DeleteDownloadsSheet(
-                targets: [item],
-                onDeleteFiles: { queue.cancel(item, deleteFile: true) },
-                onRemoveFromList: { queue.cancel(item) }
-            )
-        }
-        .modifier(CardAccessibility(item: item, queue: queue, selectionMode: selectionMode,
-                                    highlighted: highlighted, onAccessibilitySelect: onAccessibilitySelect))
+        .modifier(CardAccessibility(model: model, actions: actions,
+                                    selectionMode: selectionMode, highlighted: highlighted,
+                                    onAccessibilitySelect: onAccessibilitySelect))
+        // Dynamic Type: baris padat memakai font semantik + truncation.
+        .dynamicTypeSize(compactType ? DynamicTypeSize.xSmall...DynamicTypeSize.large : DynamicTypeSize.xSmall...DynamicTypeSize.accessibility3)
+        .onChange(of: dynamicTypeSize) { newSize in compactType = newSize >= .xxLarge }
     }
 
-    /// Baris tetap menjadi kontainer (`children: .contain`) supaya tombol
-    /// Pause/Resume dan "…" di dalamnya masih bisa dijangkau VoiceOver.
-    /// `.combine` sebelumnya meruntuhkan semua anak jadi satu elemen mati.
+    private var badgeRow: some View {
+        let flags: [(String, String, Color)] = {
+            var out: [(String, String, Color)] = []
+            if model.isScheduled {
+                out.append(("calendar", NSLocalizedString("badge.scheduled", value: "Dijadwalkan", comment: ""), .purple))
+            }
+            if model.isLimited {
+                out.append(("gauge.with.needle", NSLocalizedString("badge.limited", value: "Ada batas kecepatan", comment: ""), .orange))
+            }
+            if model.hasChecksum {
+                out.append(("checksum", NSLocalizedString("badge.checksum", value: "Ada checksum", comment: ""), .green))
+            }
+            return out
+        }()
+        return Group {
+            if !flags.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(flags, id: \.1) { icon, label, color in
+                        Image(systemName: icon)
+                            .font(.caption2)
+                            .foregroundColor(color)
+                            .help(label)
+                            .accessibilityLabel(label)
+                    }
+                }
+            }
+        }
+    }
+
     private struct CardAccessibility: ViewModifier {
-        let item: DownloadItem
-        let queue: QueueManager
+        let model: DownloadRowModel
+        let actions: DownloadRowActions
         let selectionMode: Bool
         let highlighted: Bool
         let onAccessibilitySelect: () -> Void
@@ -738,62 +952,57 @@ struct DownloadCard: View {
         func body(content: Content) -> some View {
             let base = content
                 .accessibilityElement(children: .contain)
-                .accessibilityLabel("\(item.fileName), \(itemSubtitleLine(item))")
+                .accessibilityLabel("\(model.name), \(model.subtitleLine)")
                 .accessibilityAddTraits(highlighted ? .isSelected : [])
-                // VoiceOver bisa memilih kartu dan membuka panel detail.
                 .accessibilityAction(named: NSLocalizedString("a11y.openDetail", value: "Buka detail", comment: "")) {
                     onAccessibilitySelect()
                 }
-            if selectionMode {
-                base
-            } else {
-                switch item.status {
-                case .downloading, .queued, .seeding:
-                    base.accessibilityAction(named: NSLocalizedString("menu.pause", value: "Pause", comment: "")) {
-                        queue.pause(item)
-                    }
-                case .paused, .failed:
-                    base.accessibilityAction(named: NSLocalizedString("menu.resume", value: "Resume", comment: "")) {
-                        queue.resume(item)
-                    }
-                case .completed:
-                    base
-                }
+            if selectionMode { return AnyView(base) }
+            switch model.status {
+            case .downloading, .queued, .seeding:
+                return AnyView(base.accessibilityAction(named: NSLocalizedString("menu.pause", value: "Pause", comment: "")) {
+                    actions.pause(model.id)
+                })
+            case .paused, .failed:
+                return AnyView(base.accessibilityAction(named: NSLocalizedString("menu.resume", value: "Resume", comment: "")) {
+                    actions.resume(model.id)
+                })
+            case .completed:
+                return AnyView(base)
             }
         }
     }
 
     private var checkmark: some View {
         Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-            .font(.system(size: 18, weight: .medium))
+            .font(gettoFont(18, weight: .medium))
             .foregroundColor(checked ? Color.accentColor : Color.secondary.opacity(0.7))
     }
 
     @ViewBuilder
     private var thumb: some View {
-        let ext = (item.fileName as NSString).pathExtension.lowercased()
-        if ["png", "jpg", "jpeg", "gif", "webp", "heic"].contains(ext),
-           item.status == .completed {
-            AsyncImage(url: URL(fileURLWithPath: item.destinationPath)) { img in
+        if ["png", "jpg", "jpeg", "gif", "webp", "heic"].contains(model.ext),
+           model.status == .completed {
+            AsyncImage(url: URL(fileURLWithPath: model.destinationPath)) { img in
                 img.resizable().scaledToFill()
             } placeholder: {
-                FileTile(fileName: item.fileName)
+                FileTile(fileName: model.name)
             }
             .frame(width: 46, height: 46)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         } else {
-            FileTile(fileName: item.fileName, showPlayBadge: ["mp4", "mkv", "webm", "mov", "avi"].contains(ext))
+            FileTile(fileName: model.name, showPlayBadge: ["mp4", "mkv", "webm", "mov", "avi"].contains(model.ext))
         }
     }
 
     @ViewBuilder
     private var trailing: some View {
         HStack(spacing: 6) {
-            switch item.status {
-            case .downloading, .queued:
-                Button { queue.pause(item) } label: {
+            switch model.status {
+            case .downloading, .queued, .seeding:
+                Button { actions.pause(model.id) } label: {
                     Image(systemName: "pause.fill")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(gettoFont(13, weight: .bold))
                         .foregroundColor(.white)
                         .frame(width: 30, height: 30)
                         .background(Circle().fill(Color.white.opacity(0.28)))
@@ -804,9 +1013,9 @@ struct DownloadCard: View {
                 .accessibilityLabel(NSLocalizedString("menu.pause", value: "Pause", comment: ""))
                 .accessibilityHint(NSLocalizedString("a11y.pauseHint", value: "Jeda unduhan ini", comment: ""))
             case .paused, .failed:
-                Button { queue.resume(item) } label: {
+                Button { actions.resume(model.id) } label: {
                     Image(systemName: "play.fill")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(gettoFont(13, weight: .bold))
                         .foregroundColor(.white)
                         .frame(width: 30, height: 30)
                         .background(Circle().fill(Color.accentColor))
@@ -818,257 +1027,489 @@ struct DownloadCard: View {
                 .accessibilityHint(NSLocalizedString("a11y.resumeHint", value: "Lanjutkan unduhan ini", comment: ""))
             case .completed:
                 Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 24))
+                    .font(gettoFont(24))
                     .foregroundColor(.blue)
                     .shadow(color: .blue.opacity(0.4), radius: 4)
-            case .seeding:
-                Button { queue.pause(item) } label: {
-                    Image(systemName: "pause.fill")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundColor(.white)
-                        .frame(width: 30, height: 30)
-                        .background(Circle().fill(Color.white.opacity(0.28)))
-                }
-                .buttonStyle(.plain)
-                .noFocusRing()
-                .help(NSLocalizedString("menu.pause", value: "Pause", comment: ""))
-                .accessibilityLabel(NSLocalizedString("menu.pause", value: "Pause", comment: ""))
             }
-            CardMenuButton(item: item, queue: queue)
+            CardMenuButton(model: model, onRequestDelete: onRequestDelete)
         }
     }
-
-    // MARK: - Tombol "..." popover (pengganti Menu yang flaky di macOS 13)
-
-    /// Tombol menu deterministik: Button biasa + popover, selalu terbuka saat
-    /// diklik (Menu borderless + onTapGesture induk bermasalah di macOS 13).
-    struct CardMenuButton: View {
-        let item: DownloadItem
-        @ObservedObject var queue: QueueManager
-        @State private var showMenu = false
-        @State private var showDeleteSheet = false
-
-        var body: some View {
-            Button { showMenu.toggle() } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundColor(.primary.opacity(0.75))
-                    .frame(width: 34, height: 34)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .noFocusRing()
-            .popover(isPresented: $showMenu, arrowEdge: .trailing) {
-                VStack(alignment: .leading, spacing: 2) {
-                    menuRows
-                }
-                .padding(8)
-                .frame(minWidth: 200)
-            }
-            .sheet(isPresented: $showDeleteSheet) {
-                DeleteDownloadsSheet(
-                    targets: [item],
-                    onDeleteFiles: { queue.cancel(item, deleteFile: true) },
-                    onRemoveFromList: { queue.cancel(item) }
-                )
-            }
-            .accessibilityLabel(NSLocalizedString("menu.more", value: "Menu", comment: "Tombol opsi tambahan baris unduhan"))
-            .accessibilityHint(NSLocalizedString("a11y.moreHint", value: "Buka menu unduhan", comment: ""))
-        }
-
-        private func dismissThen(_ action: @escaping () -> Void) {
-            showMenu = false
-            action()
-        }
-
-        @ViewBuilder
-        private var menuRows: some View {
-            if item.status == .downloading || item.status == .queued {
-                menuRow("pause.fill", NSLocalizedString("menu.pause", value: "Pause", comment: "")) {
-                    dismissThen { queue.pause(item) }
-                }
-            }
-            if item.status == .paused || item.status == .failed {
-                menuRow("play.fill", NSLocalizedString("menu.resume", value: "Resume", comment: "")) {
-                    dismissThen { queue.resume(item) }
-                }
-                menuRow("arrow.clockwise", NSLocalizedString("menu.retry", value: "Unduh Ulang", comment: "")) {
-                    dismissThen { queue.retry(item) }
-                }
-            }
-            menuRow("link", NSLocalizedString("menu.copyLink", value: "Salin Link", comment: "")) {
-                dismissThen {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(item.urlString, forType: .string)
-                }
-            }
-            if item.status == .queued || item.status == .paused || item.status == .downloading {
-                Divider()
-                menuRow("flame", NSLocalizedString("priority.high", value: "Tinggi", comment: "")) {
-                    dismissThen { queue.setPriority([item], priority: 0) }
-                }
-                menuRow("equal", NSLocalizedString("priority.normal", value: "Normal", comment: "")) {
-                    dismissThen { queue.setPriority([item], priority: 1) }
-                }
-                menuRow("arrow.down", NSLocalizedString("priority.low", value: "Rendah", comment: "")) {
-                    dismissThen { queue.setPriority([item], priority: 2) }
-                }
-            }
-            if item.status == .completed {
-                menuRow("eye", NSLocalizedString("menu.quickLook", value: "Quick Look", comment: "")) {
-                    dismissThen { _ = QuickLookService.shared.toggle(urls: [URL(fileURLWithPath: item.destinationPath)]) }
-                }
-                menuRow("doc.on.doc", NSLocalizedString("menu.openFile", value: "Buka File", comment: "")) {
-                    dismissThen { NSWorkspace.shared.open(URL(fileURLWithPath: item.destinationPath)) }
-                }
-                menuRow("magnifyingglass", NSLocalizedString("menu.showFinder", value: "Tampilkan di Finder", comment: "")) {
-                    dismissThen {
-                        NSWorkspace.shared.selectFile(item.destinationPath, inFileViewerRootedAtPath: (item.destinationPath as NSString).deletingLastPathComponent)
-                    }
-                }
-            }
-            Divider()
-            menuRow("trash", NSLocalizedString("menu.delete", value: "Hapus", comment: ""), destructive: true) {
-                dismissThen { showDeleteSheet = true }
-            }
-        }
-
-        private func menuRow(_ icon: String, _ title: String, destructive: Bool = false, action: @escaping () -> Void) -> some View {
-            Button(action: action) {
-                Label(title, systemImage: icon)
-                    .font(.system(size: 13))
-                    .foregroundColor(destructive ? .red : .primary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .noFocusRing()
-            .accessibilityLabel(title)
-        }
-    }
-
 }
 
-// MARK: - Menu konteks bersama (mode daftar & grid memakai satu daftar aksi)
+// MARK: - Tombol "..." popover (pengganti Menu yang flaky di macOS 13)
 
-struct DownloadContextMenuItems: View {
-    let item: DownloadItem
-    @ObservedObject var queue: QueueManager
-    @Binding var showDeleteSheet: Bool
+struct CardMenuButton: View, Equatable {
+    let model: DownloadRowModel
+    let actions: DownloadRowActions = .shared
+    var onRequestDelete: (DownloadRowModel) -> Void
+    @State private var showMenu = false
+
+    static func == (lhs: CardMenuButton, rhs: CardMenuButton) -> Bool {
+        lhs.model == rhs.model && lhs.actions === rhs.actions
+    }
 
     var body: some View {
-        if item.status == .downloading || item.status == .queued || item.status == .seeding {
-            Button(NSLocalizedString("menu.pause", value: "Pause", comment: "")) { queue.pause(item) }
+        Button { showMenu.toggle() } label: {
+            Image(systemName: "ellipsis")
+                .font(gettoFont(15, weight: .bold))
+                .foregroundColor(.primary.opacity(0.75))
+                .frame(width: 34, height: 34)
+                .contentShape(Rectangle())
         }
-        if item.status == .paused || item.status == .failed {
-            Button(NSLocalizedString("menu.resume", value: "Resume", comment: "")) { queue.resume(item) }
-            Button(NSLocalizedString("menu.retry", value: "Unduh Ulang", comment: "")) { queue.retry(item) }
+        .buttonStyle(.plain)
+        .noFocusRing()
+        .popover(isPresented: $showMenu, arrowEdge: .trailing) {
+            VStack(alignment: .leading, spacing: 2) { menuRows }
+                .padding(8)
+                .frame(minWidth: 200)
         }
-        Button(NSLocalizedString("menu.copyLink", value: "Salin Link", comment: "")) {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(item.urlString, forType: .string)
+        .accessibilityLabel(NSLocalizedString("menu.more", value: "Menu", comment: "Tombol opsi tambahan baris unduhan"))
+        .accessibilityHint(NSLocalizedString("a11y.moreHint", value: "Buka menu unduhan", comment: ""))
+    }
+
+    private func dismissThen(_ action: @escaping () -> Void) {
+        showMenu = false
+        action()
+    }
+
+    @ViewBuilder
+    private var menuRows: some View {
+        if model.status == .downloading || model.status == .queued {
+            menuRow("pause.fill", NSLocalizedString("menu.pause", value: "Pause", comment: "")) {
+                dismissThen { actions.pause(model.id) }
+            }
         }
-        if item.status == .queued || item.status == .paused || item.status == .downloading {
+        if model.status == .paused || model.status == .failed {
+            menuRow("play.fill", NSLocalizedString("menu.resume", value: "Resume", comment: "")) {
+                dismissThen { actions.resume(model.id) }
+            }
+            menuRow("arrow.clockwise", NSLocalizedString("menu.retry", value: "Unduh Ulang", comment: "")) {
+                dismissThen { actions.retry(model.id) }
+            }
+        }
+        menuRow("link", NSLocalizedString("menu.copyLink", value: "Salin Link", comment: "")) {
+            dismissThen { actions.copyLink(model.id) }
+        }
+        if model.status == .queued || model.status == .paused || model.status == .downloading {
             Divider()
-            Button(NSLocalizedString("priority.high", value: "Tinggi", comment: "")) {
-                queue.setPriority([item], priority: 0)
+            menuRow("flame", NSLocalizedString("priority.high", value: "Tinggi", comment: "")) {
+                dismissThen { actions.setPriority(model.id, priority: 0) }
             }
-            Button(NSLocalizedString("priority.normal", value: "Normal", comment: "")) {
-                queue.setPriority([item], priority: 1)
+            menuRow("equal", NSLocalizedString("priority.normal", value: "Normal", comment: "")) {
+                dismissThen { actions.setPriority(model.id, priority: 1) }
             }
-            Button(NSLocalizedString("priority.low", value: "Rendah", comment: "")) {
-                queue.setPriority([item], priority: 2)
+            menuRow("arrow.down", NSLocalizedString("priority.low", value: "Rendah", comment: "")) {
+                dismissThen { actions.setPriority(model.id, priority: 2) }
             }
         }
-        if item.status == .completed {
-            Button(NSLocalizedString("menu.quickLook", value: "Quick Look", comment: "")) {
-                _ = QuickLookService.shared.toggle(urls: [URL(fileURLWithPath: item.destinationPath)])
+        if model.status == .completed {
+            menuRow("eye", NSLocalizedString("menu.quickLook", value: "Quick Look", comment: "")) {
+                dismissThen { actions.quickLook(model.id) }
             }
-            Button(NSLocalizedString("menu.openFile", value: "Buka File", comment: "")) {
-                NSWorkspace.shared.open(URL(fileURLWithPath: item.destinationPath))
+            menuRow("doc.on.doc", NSLocalizedString("menu.openFile", value: "Buka File", comment: "")) {
+                dismissThen { actions.openFile(model.id) }
             }
-            Button(NSLocalizedString("menu.showFinder", value: "Tampilkan di Finder", comment: "")) {
-                NSWorkspace.shared.selectFile(item.destinationPath,
-                                              inFileViewerRootedAtPath: (item.destinationPath as NSString).deletingLastPathComponent)
+            menuRow("magnifyingglass", NSLocalizedString("menu.showFinder", value: "Tampilkan di Finder", comment: "")) {
+                dismissThen { actions.reveal(model.id) }
             }
         }
         Divider()
+        menuRow("trash", NSLocalizedString("menu.delete", value: "Hapus", comment: ""), destructive: true) {
+            dismissThen { onRequestDelete(model) }
+        }
+    }
+
+    private func menuRow(_ icon: String, _ title: String, destructive: Bool = false,
+                         action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.body)
+                .foregroundColor(destructive ? .red : .primary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .noFocusRing()
+        .accessibilityLabel(title)
+    }
+}
+
+// MARK: - Menu konteks bersama (mode daftar & grid & tabel)
+
+struct DownloadContextMenuItems: View {
+    let model: DownloadRowModel
+    let actions: DownloadRowActions = .shared
+    var onRequestDelete: (DownloadRowModel) -> Void
+
+    var body: some View {
+        if model.status == .downloading || model.status == .queued || model.status == .seeding {
+            Button(NSLocalizedString("menu.pause", value: "Pause", comment: "")) { actions.pause(model.id) }
+        }
+        if model.status == .paused || model.status == .failed {
+            Button(NSLocalizedString("menu.resume", value: "Resume", comment: "")) { actions.resume(model.id) }
+            Button(NSLocalizedString("menu.retry", value: "Unduh Ulang", comment: "")) { actions.retry(model.id) }
+        }
+        Button(NSLocalizedString("menu.copyLink", value: "Salin Link", comment: "")) { actions.copyLink(model.id) }
+        if model.status == .queued || model.status == .paused || model.status == .downloading {
+            Divider()
+            Button(NSLocalizedString("priority.high", value: "Tinggi", comment: "")) { actions.setPriority(model.id, priority: 0) }
+            Button(NSLocalizedString("priority.normal", value: "Normal", comment: "")) { actions.setPriority(model.id, priority: 1) }
+            Button(NSLocalizedString("priority.low", value: "Rendah", comment: "")) { actions.setPriority(model.id, priority: 2) }
+        }
+        if model.status == .completed {
+            Button(NSLocalizedString("menu.quickLook", value: "Quick Look", comment: "")) { actions.quickLook(model.id) }
+            Button(NSLocalizedString("menu.openFile", value: "Buka File", comment: "")) { actions.openFile(model.id) }
+            Button(NSLocalizedString("menu.showFinder", value: "Tampilkan di Finder", comment: "")) { actions.reveal(model.id) }
+        }
+        Divider()
         Button(NSLocalizedString("menu.delete", value: "Hapus", comment: ""), role: .destructive) {
-            showDeleteSheet = true
+            onRequestDelete(model)
         }
     }
 }
 
 // MARK: - Tile grid kompak
 
-struct DownloadTile: View {
-    let item: DownloadItem
-    @ObservedObject var queue: QueueManager
+struct DownloadTile: View, Equatable {
+    let model: DownloadRowModel
     var selected: Bool
     var selectionMode: Bool = false
     var checked: Bool = false
-    /// VoiceOver "Buka detail": pilih item / centang saat mode pilih.
-    var onAccessibilitySelect: () -> Void = {}
-
-    @State private var showDeleteSheet = false
+    var onAccessibilitySelect: () -> Void
+    var onRequestDelete: (DownloadRowModel) -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var compactType = false
 
     private var highlighted: Bool { selectionMode ? checked : selected }
+
+    static func == (lhs: DownloadTile, rhs: DownloadTile) -> Bool {
+        lhs.model == rhs.model && lhs.selected == rhs.selected
+            && lhs.selectionMode == rhs.selectionMode && lhs.checked == rhs.checked
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 if selectionMode {
                     Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                        .font(.system(size: 18, weight: .medium))
+                        .font(gettoFont(18, weight: .medium))
                         .foregroundColor(checked ? Color.accentColor : Color.secondary.opacity(0.7))
                 }
-                FileTile(fileName: item.fileName, size: 40)
+                FileTile(fileName: model.name, size: 40)
                 Spacer()
                 if !selectionMode {
-                    if item.status == .completed {
-                        Image(systemName: "checkmark.circle.fill").foregroundColor(.blue).font(.system(size: 20))
-                    } else if item.status == .failed {
-                        Image(systemName: "exclamationmark.circle.fill").foregroundColor(.red).font(.system(size: 20))
+                    if model.status == .completed {
+                        Image(systemName: "checkmark.circle.fill").foregroundColor(.blue).font(gettoFont(20))
+                    } else if model.status == .failed {
+                        Image(systemName: "exclamationmark.circle.fill").foregroundColor(.red).font(gettoFont(20))
                     } else {
-                        DownloadCard.CardMenuButton(item: item, queue: queue)
+                        CardMenuButton(model: model, onRequestDelete: onRequestDelete)
                     }
                 }
             }
-            Text(item.fileName)
-                .font(.system(size: 12.5, weight: .semibold))
+            Text(model.name)
+                .font(gettoFont(12.5, weight: .semibold))
                 .lineLimit(2)
                 .truncationMode(.middle)
-            if item.status == .downloading {
-                CapsuleProgressBar(progress: item.progress, height: 5)
-                Text("\(Int(item.progress * 100))% • \(formatSpeed(item.speedBytesPerSec))")
-                    .font(.system(size: 11))
+            if model.status == .downloading {
+                CapsuleProgressBar(progress: model.progress, height: 5)
+                Text("\(Int(model.progress * 100))% • \(formatSpeed(model.speed))")
+                    .font(.caption)
                     .foregroundColor(.secondary)
             } else {
-                Text(itemSubtitleLine(item))
-                    .font(.system(size: 11))
+                Text(model.subtitleLine)
+                    .font(.caption)
                     .foregroundColor(.secondary)
                     .lineLimit(1)
             }
+            badgeRow
         }
         .padding(12)
         .glassCard(tint: highlighted ? .accentColor : nil, showStroke: highlighted)
         .optionalContextMenu(enabled: !selectionMode) {
-            DownloadContextMenuItems(item: item, queue: queue, showDeleteSheet: $showDeleteSheet)
-        }
-        .sheet(isPresented: $showDeleteSheet) {
-            DeleteDownloadsSheet(
-                targets: [item],
-                onDeleteFiles: { queue.cancel(item, deleteFile: true) },
-                onRemoveFromList: { queue.cancel(item) }
-            )
+            DownloadContextMenuItems(model: model, onRequestDelete: onRequestDelete)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(item.fileName), \(itemSubtitleLine(item))")
+        .accessibilityLabel("\(model.name), \(model.subtitleLine)")
         .accessibilityAddTraits(highlighted ? .isSelected : [])
         .accessibilityAction(named: NSLocalizedString("a11y.openDetail", value: "Buka detail", comment: "")) {
             onAccessibilitySelect()
+        }
+        .accessibilityAction(named: NSLocalizedString("menu.pause", value: "Pause", comment: "")) {
+            if model.status == .downloading || model.status == .queued || model.status == .seeding {
+                DownloadRowActions.shared.pause(model.id)
+            }
+        }
+        .accessibilityAction(named: NSLocalizedString("menu.resume", value: "Resume", comment: "")) {
+            if model.status == .paused || model.status == .failed {
+                DownloadRowActions.shared.resume(model.id)
+            }
+        }
+        .dynamicTypeSize(compactType ? DynamicTypeSize.xSmall...DynamicTypeSize.large : DynamicTypeSize.xSmall...DynamicTypeSize.accessibility3)
+        .onChange(of: dynamicTypeSize) { newSize in compactType = newSize >= .xxLarge }
+    }
+
+    private var badgeRow: some View {
+        HStack(spacing: 6) {
+            if model.isScheduled {
+                Image(systemName: "calendar").font(.caption2).foregroundColor(.purple)
+                    .accessibilityLabel(NSLocalizedString("badge.scheduled", value: "Dijadwalkan", comment: ""))
+            }
+            if model.isLimited {
+                Image(systemName: "gauge.with.needle").font(.caption2).foregroundColor(.orange)
+                    .accessibilityLabel(NSLocalizedString("badge.limited", value: "Ada batas kecepatan", comment: ""))
+            }
+            if model.hasChecksum {
+                Image(systemName: "checksum").font(.caption2).foregroundColor(.green)
+                    .accessibilityLabel(NSLocalizedString("badge.checksum", value: "Ada checksum", comment: ""))
+            }
+        }
+    }
+}
+
+// MARK: - Undo coordinator (dipindah ke file yang sudah ada di project)
+/// Satu jalur undo untuk SEMUA penghapusan (kartu, tile, menu "…", menu
+/// konteks, dan aksi massal). Coordinator ini dipakai sebagai target
+/// `UndoManager`, sehingga ⌘Z / Edit → Undo memanggil jalur yang sama dengan
+/// tombol "Urungkan" di toast.
+///
+/// Bug lama: `restoreDeleted(_, toHistory: false)` hanya mengembalikan `items`,
+/// bukan keanggotaan `history`. Jadi unduhan yang selesai hilang permanen dari
+/// Riwayat. Coordinator menyimpan *dua* snapshot saat penghapusan:
+/// - `snapshot`: nilai item lengkap (struct), dan
+/// - `historyIDs`: id yang saat itu memang ada di `history`.
+/// Saat undo, keduanya dikembalikan lewat dua panggilan `restoreDeleted`.
+final class DeleteUndoCoordinator: NSObject {
+    static let shared = DeleteUndoCoordinator()
+
+    private var restoreBlock: (() -> Void)?
+
+    /// Daftarkan satu aksi undo. Toast fallback tetap ditampilkan oleh view.
+    /// - Parameter undoManager: `@Environment(\.undoManager)` dari window;
+    ///   bila nil, tombol toast yang jadi satu-satunya jalur undo.
+    func register(undoManager: UndoManager?, restore: @escaping () -> Void) {
+        restoreBlock = restore
+        // Hanya satu penghapusan yang aktif; action lama usang.
+        undoManager?.removeAllActions()
+        undoManager?.registerUndo(withTarget: self,
+                                  selector: #selector(performRestore),
+                                  object: nil)
+    }
+
+    func clear() {
+        restoreBlock = nil
+    }
+
+    @objc private func performRestore() {
+        restoreBlock?()
+    }
+
+    /// Pulihkan item ke daftar DAN ke Riwayat sesuai keanggotaan awal.
+    static func restore(snapshot: [DownloadItem],
+                        historyIDs: Set<UUID>,
+                        toHistory: Bool,
+                        queue: QueueManager) {
+        guard !snapshot.isEmpty else { return }
+        // QueueManager terisolasi MainActor; jalankan pemulihan di aktor itu.
+        Task { @MainActor in
+            if toHistory {
+                queue.restoreDeleted(snapshot, toHistory: true)
+            } else {
+                queue.restoreDeleted(snapshot, toHistory: false)
+                let inHistory = snapshot.filter { historyIDs.contains($0.id) }
+                if !inHistory.isEmpty { queue.restoreDeleted(inHistory, toHistory: true) }
+            }
+        }
+    }
+}
+
+// MARK: - Row model & actions (dipindah ke file yang sudah ada di project)
+/// Snapshot immutable untuk satu baris daftar/grid/tabel.
+///
+/// Row view tidak lagi mengamati seluruh `QueueManager` (@ObservedObject di
+/// tiap kartu dulu membuat SEMUA baris gambar ulang 2×/detik). Model ini
+/// dihasilkan sekali di level list; row view tinggal `Equatable` terhadap
+/// modelnya, sehingga hanya baris yang benar-benar berubah yang di-render.
+struct DownloadRowModel: Identifiable, Equatable {
+    let id: UUID
+    let name: String
+    let urlString: String
+    let destinationPath: String
+    let status: DownloadStatus
+    /// Versi lokal status untuk kolom tabel yang bisa diurutkan.
+    let statusText: String
+    let kind: DownloadKind
+    let progress: Double
+    let speed: Int64
+    let eta: Int64
+    let totalBytes: Int64
+    let downloadedBytes: Int64
+    let createdAt: Date
+    let completedAt: Date?
+    let errorMessage: String?
+    let seeds: Int
+    let peers: Int
+    let uploadSpeed: Int64
+    let ratio: Double
+    let phaseDescription: String?
+    let priority: Int
+    let fileCategory: SidebarSelection
+    let startAt: Date?
+    let speedLimitKBps: Int
+    let expectedChecksum: String?
+    let mediaOptions: MediaOptions?
+    let headerCount: Int
+
+    init(_ item: DownloadItem) {
+        id = item.id
+        name = item.fileName
+        urlString = item.urlString
+        destinationPath = item.destinationPath
+        status = item.status
+        statusText = DownloadRowModel.localizedStatus(item.status)
+        kind = item.kind
+        progress = item.progress
+        speed = item.speedBytesPerSec
+        eta = item.etaSeconds
+        totalBytes = item.totalBytes
+        downloadedBytes = item.downloadedBytes
+        createdAt = item.createdAt
+        completedAt = item.completedAt
+        errorMessage = item.errorMessage
+        seeds = item.numSeeds
+        peers = item.numPeers
+        uploadSpeed = item.uploadSpeed
+        ratio = item.ratio
+        phaseDescription = item.phaseDescription
+        priority = item.priority
+        fileCategory = item.fileCategory
+        startAt = item.startAt
+        speedLimitKBps = item.speedLimitKBps
+        expectedChecksum = item.expectedChecksum
+        mediaOptions = item.mediaOptions
+        headerCount = item.headers.count
+    }
+
+    static func localizedStatus(_ status: DownloadStatus) -> String {
+        switch status {
+        case .downloading: return NSLocalizedString("status.downloading", value: "Mengunduh", comment: "")
+        case .queued: return NSLocalizedString("status.queued", value: "Menunggu", comment: "")
+        case .paused: return NSLocalizedString("status.paused", value: "Jeda", comment: "")
+        case .completed: return NSLocalizedString("status.done", value: "Selesai", comment: "")
+        case .failed: return NSLocalizedString("status.failed", value: "Gagal", comment: "")
+        case .seeding: return NSLocalizedString("status.seeding", value: "Seeding", comment: "")
+        }
+    }
+
+    var isTorrent: Bool { kind == .torrent }
+    var isMedia: Bool { kind == .video || kind == .audio }
+    var isScheduled: Bool { startAt != nil }
+    var isLimited: Bool { speedLimitKBps > 0 }
+    var hasChecksum: Bool {
+        guard let c = expectedChecksum else { return false }
+        return !c.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var ext: String { (name as NSString).pathExtension.lowercased() }
+
+    var subtitleLine: String {
+        let size = formatBytes(totalBytes > 0 ? totalBytes : downloadedBytes)
+        if status == .completed, let done = completedAt {
+            return "\(size) • \(relativeTimeString(from: done))"
+        }
+        if status == .downloading {
+            return "\(formatBytes(downloadedBytes)) / \(formatBytes(totalBytes)) • \(formatSpeed(speed))"
+        }
+        if status == .paused {
+            return "\(NSLocalizedString("status.paused", value: "Jeda", comment: "")) • \(size)"
+        }
+        if status == .failed {
+            return errorMessage ?? NSLocalizedString("status.failed", value: "Gagal", comment: "")
+        }
+        return "\(NSLocalizedString("status.queued", value: "Menunggu", comment: "")) • \(size)"
+    }
+}
+
+/// Kumpulan aksi baris. Satu instance stabil (singleton) dibagikan ke semua
+/// row; closure comparison diabaikan saat `Equatable`, jadi identitas objek
+/// inilah yang dipakai.
+final class DownloadRowActions {
+    static let shared = DownloadRowActions()
+
+    let queue: QueueManager
+
+    init(queue: QueueManager = .shared) { self.queue = queue }
+
+    /// Ambil item terbaru dari antrean (bukan snapshot lama) sebelum memanggil
+    /// API QueueManager — beberapa metode membaca `kind`/`engineId` dari argumen.
+    @MainActor
+    func resolved(_ id: UUID) -> DownloadItem? {
+        queue.items.first { $0.id == id } ?? queue.history.first { $0.id == id }
+    }
+
+    /// QueueManager terisolasi MainActor. Aksi baris dipanggil dari View yang
+    /// tidak selalu terisolasi, jadi dispatch ke aktor itu di sini.
+    private func act(_ body: @escaping @MainActor () -> Void) {
+        Task { @MainActor in body() }
+    }
+
+    func pause(_ id: UUID) { act { if let item = self.resolved(id) { self.queue.pause(item) } } }
+    func resume(_ id: UUID) { act { if let item = self.resolved(id) { self.queue.resume(item) } } }
+    func retry(_ id: UUID) { act { if let item = self.resolved(id) { self.queue.retry(item) } } }
+    func setPriority(_ id: UUID, priority: Int) {
+        act { if let item = self.resolved(id) { self.queue.setPriority([item], priority: priority) } }
+    }
+    func schedule(_ id: UUID, at date: Date?) {
+        act { if let item = self.resolved(id) { self.queue.schedule(item, at: date) } }
+    }
+    func setSpeedLimit(_ id: UUID, kbps: Int) {
+        act { if let item = self.resolved(id) { self.queue.setSpeedLimit(item, kbps: kbps) } }
+    }
+    func setChecksum(_ id: UUID, raw: String) {
+        act { if let item = self.resolved(id) { self.queue.setChecksum([item], raw: raw) } }
+    }
+    func applyMediaOptions(_ id: UUID, options: MediaOptions) {
+        act { self.queue.applyMediaOptions(ids: [id], options: options) }
+    }
+    func cancel(_ id: UUID, deleteFile: Bool) {
+        act { if let item = self.resolved(id) { self.queue.cancel(item, deleteFile: deleteFile) } }
+    }
+    func move(_ id: UUID, before targetID: UUID) {
+        act {
+            guard let dragged = self.resolved(id), let target = self.resolved(targetID) else { return }
+            self.queue.move(dragged, before: target)
+        }
+    }
+
+    func copyLink(_ id: UUID) {
+        act {
+            guard let item = self.resolved(id) else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(item.urlString, forType: .string)
+        }
+    }
+
+    func quickLook(_ id: UUID) {
+        act {
+            guard let item = self.resolved(id) else { return }
+            _ = QuickLookService.shared.toggle(urls: [URL(fileURLWithPath: item.destinationPath)])
+        }
+    }
+
+    func openFile(_ id: UUID) {
+        act {
+            guard let item = self.resolved(id) else { return }
+            NSWorkspace.shared.open(URL(fileURLWithPath: item.destinationPath))
+        }
+    }
+
+    func reveal(_ id: UUID) {
+        act {
+            guard let item = self.resolved(id) else { return }
+            NSWorkspace.shared.selectFile(item.destinationPath,
+                                          inFileViewerRootedAtPath: (item.destinationPath as NSString).deletingLastPathComponent)
         }
     }
 }

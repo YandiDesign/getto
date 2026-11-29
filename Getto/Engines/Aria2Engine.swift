@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 /// Mesin HTTP/FTP/BitTorrent via satu binary `aria2c` yang dikendalikan JSON-RPC.
 /// Alasan pilih aria2c: satu binary menangani multi-koneksi HTTP + torrent/magnet,
@@ -19,6 +20,13 @@ final class Aria2Engine: DownloadEngine {
     private let optionsLock = NSLock()
     private var optionsByGID: [String: [String: Any]] = [:]
     private var handoffApplied: Set<String> = []
+    /// Handoff sedang dalam flight: cegah dua RPC paralel, tapi jangan tandai
+    /// "selesai" sebelum RPC berhasil (transient failure harus bisa diulang).
+    private var handoffInFlight: Set<String> = []
+
+    /// Dipanggil sekali saat daemon yang sedang aktif mati. QueueManager
+    /// memakainya untuk segera menandai engine Health = failed.
+    var onDaemonTermination: ((Process) -> Void)?
 
     private let session = URLSession.shared
 
@@ -32,6 +40,9 @@ final class Aria2Engine: DownloadEngine {
     func ensureRunning(settings: AppSettings) async throws {
         if isRunning { return }
         startLock.lock()
+        // TOCTOU: `isRunning` dicek lagi SETELAH lock, sebelum daftar task
+        // startup dibuat — dua pemanggil tidak boleh menjalankan dua daemon.
+        if isRunning { startLock.unlock(); return }
         if let existing = inFlightTask {
             startLock.unlock()
             try await existing.value
@@ -74,7 +85,9 @@ final class Aria2Engine: DownloadEngine {
         guard let aria2 = EngineProcessManager.shared.binaryPath(named: "aria2c") else {
             throw EngineError.binaryNotFound("aria2c")
         }
-        let port = 6800 + Int.random(in: 0..<2000)
+        guard let port = Self.freeLoopbackPort() else {
+            throw EngineError.launchFailed("Tidak ada port loopback bebas untuk aria2.")
+        }
         let secret = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let sessionDir = try supportDir()
         try FileManager.default.createDirectory(at: sessionDir, withIntermediateDirectories: true)
@@ -110,6 +123,20 @@ final class Aria2Engine: DownloadEngine {
         let proc = try EngineProcessManager.shared.launch(executable: aria2, arguments: args, onLine: { line in
             Logger.log("aria2: \(line)")
         })
+        // Mati mendadak (crash/kill) harus segera terlihat oleh UI. Handler
+        // internal cleanup EngineProcessManager tetap dipanggil lewat wrapper.
+        EngineProcessManager.shared.addTerminationHandler(to: proc) { [weak self] finished in
+            guard let self else { return }
+            self.stateLock.lock()
+            let wasCurrent = self.daemon === finished
+            if wasCurrent {
+                self.daemon = nil
+                self.rpcPort = 0
+                self.rpcSecret = ""
+            }
+            self.stateLock.unlock()
+            if wasCurrent { self.onDaemonTermination?(finished) }
+        }
         // Tunggu RPC siap (poll getVersion, timeout 1 dtk × 25 ≈ 5 dtk).
         var isReady = false
         defer {
@@ -150,6 +177,35 @@ final class Aria2Engine: DownloadEngine {
         return base.appendingPathComponent("Getto/downloads", isDirectory: true)
     }
 
+    /// Minta kernel memilih port loopback yang sedang bebas (bind port 0),
+    /// lalu lepaskan sebelum aria2 mengikatnya. Menghindari tebakan
+    /// `6800 + random` yang bisa menabrak daemon/proses lain.
+    private static func freeLoopbackPort() -> Int? {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let bindResult = withUnsafeMutablePointer(to: &addr) { ptr -> Int32 in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bindResult == 0 else { return nil }
+        var bound = sockaddr_in()
+        var boundLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let nameResult = withUnsafeMutablePointer(to: &bound) { ptr -> Int32 in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                getsockname(fd, $0, &boundLen)
+            }
+        }
+        guard nameResult == 0 else { return nil }
+        let port = Int(UInt16(bigEndian: bound.sin_port))
+        return (1...65535).contains(port) ? port : nil
+    }
+
     private static func isPlausibleAria2Version(_ raw: String) -> Bool {
         let parts = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .split(separator: ".", omittingEmptySubsequences: false)
@@ -171,6 +227,7 @@ final class Aria2Engine: DownloadEngine {
         optionsLock.lock()
         optionsByGID.removeValue(forKey: gid)
         handoffApplied.remove(gid)
+        handoffInFlight.remove(gid)
         optionsLock.unlock()
     }
 
@@ -186,18 +243,34 @@ final class Aria2Engine: DownloadEngine {
     /// ulang opsi yang bisa diubah (termasuk select-file) ke gid tersebut.
     private func applyHandoffOptions(from previous: String, to gid: String) async {
         optionsLock.lock()
-        guard !handoffApplied.contains(gid) else { optionsLock.unlock(); return }
+        guard !handoffApplied.contains(gid), !handoffInFlight.contains(gid) else {
+            optionsLock.unlock()
+            return
+        }
         let saved = optionsByGID[previous] ?? optionsByGID[gid] ?? [:]
-        handoffApplied.insert(gid)
+        handoffInFlight.insert(gid)
         if optionsByGID[gid] == nil { optionsByGID[gid] = saved }
         optionsLock.unlock()
+        defer {
+            optionsLock.lock()
+            handoffInFlight.remove(gid)
+            optionsLock.unlock()
+        }
         let mutable: Set<String> = ["select-file", "split", "max-connection-per-server",
                                     "min-split-size", "header", "max-download-limit",
                                     "max-upload-limit"]
         let filtered = saved.filter { mutable.contains($0.key) }
-        guard !filtered.isEmpty else { return }
+        guard !filtered.isEmpty else {
+            optionsLock.lock(); handoffApplied.insert(gid); optionsLock.unlock()
+            return
+        }
         do {
             _ = try await rpc(method: "aria2.changeOption", params: [gid, filtered])
+            // Tandai selesai HANYA setelah RPC berhasil. Transient failure
+            // tidak boleh membuat select-file permanen terlewat.
+            optionsLock.lock()
+            handoffApplied.insert(gid)
+            optionsLock.unlock()
         } catch {
             Logger.log("aria2: gagal terapkan opsi ke gid konten \(gid): \(error.localizedDescription)")
         }
@@ -371,7 +444,8 @@ final class Aria2Engine: DownloadEngine {
                      params: [Any],
                      timeout: TimeInterval = 30,
                      port portOverride: Int? = nil,
-                     secret secretOverride: String? = nil) async throws -> Any? {
+                     secret secretOverride: String? = nil,
+                     useToken: Bool = true) async throws -> Any? {
         stateLock.lock()
         let port = portOverride ?? rpcPort
         let secret = secretOverride ?? rpcSecret
@@ -385,10 +459,14 @@ final class Aria2Engine: DownloadEngine {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let requestID = UUID().uuidString
+        // `aria2.getVersion` dipakai untuk verifikasi identitas daemon dan
+        // sengaja dikirim TANPA token (aria2 mengizinkannya tanpa auth).
+        // Method lain selalu memakai token rahasia sesi ini.
+        let rpcParams: [Any] = useToken ? ["token:\(secret)"] + params : params
         let body: [String: Any] = [
             "jsonrpc": "2.0", "id": requestID,
             "method": method,
-            "params": ["token:\(secret)"] + params
+            "params": rpcParams
         ]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         do {
@@ -412,7 +490,8 @@ final class Aria2Engine: DownloadEngine {
 
     private func rpcVersion(port: Int, secret: String) async throws -> String {
         guard let dict = try await rpc(method: "aria2.getVersion", params: [],
-                                       timeout: 1.0, port: port, secret: secret) as? [String: Any],
+                                       timeout: 1.0, port: port, secret: secret,
+                                       useToken: false) as? [String: Any],
               let version = dict["version"] as? String,
               dict["features"] is [Any],
               Self.isPlausibleAria2Version(version) else {

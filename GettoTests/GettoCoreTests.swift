@@ -49,17 +49,21 @@ final class GettoCoreTests: XCTestCase {
             "X-Custom": "ok"
         ]
         let out = QueueManager.sanitizedHeaders(input)
-        XCTAssertEqual(out["User-Agent"], "Mozilla/5.0")
-        XCTAssertEqual(out["Cookie"], "session=abc")
-        XCTAssertEqual(out["X-Custom"], "ok")
-        XCTAssertNil(out["Authorization"])
-        XCTAssertNil(out["Host"])
-        XCTAssertNil(out["Content-Length"])
+        func value(_ key: String) -> String? {
+            out.first(where: { $0.key.lowercased() == key.lowercased() })?.value
+        }
+        XCTAssertEqual(value("User-Agent"), "Mozilla/5.0")
+        XCTAssertEqual(value("Cookie"), "session=abc")
+        XCTAssertEqual(value("X-Custom"), "ok")
+        XCTAssertNil(value("Authorization"))
+        XCTAssertNil(value("Host"))
+        XCTAssertNil(value("Content-Length"))
     }
 
     func testHeaderAllowlistStripsControlCharacters() {
         let out = QueueManager.sanitizedHeaders(["Referer": "https://a.test\r\nInjected: 1"])
-        XCTAssertEqual(out["Referer"], "https://a.testInjected: 1")
+        let value = out.first(where: { $0.key.lowercased() == "referer" })?.value
+        XCTAssertEqual(value, "https://a.testInjected: 1")
     }
 
     func testSanitizedHeadersAllowsClientHints() {
@@ -69,7 +73,7 @@ final class GettoCoreTests: XCTestCase {
             "X-Token-Like": "abc"
         ])
         XCTAssertEqual(out.count, 3)
-        XCTAssertNotNil(out["Sec-CH-UA"])
+        XCTAssertNotNil(out.first(where: { $0.key.lowercased() == "sec-ch-ua" }))
     }
 
     func testIsValidHTTPHeaderKey() {
@@ -232,7 +236,7 @@ final class GettoCoreTests: XCTestCase {
 
     func testExpectedChecksumParseVariants() {
         XCTAssertEqual(ExpectedChecksum.parse("md5:900150983cd24fb0d6963f7d28e17f72")?.algorithm, .md5)
-        XCTAssertEqual(ExpectedChecksum.parse("sha256:abc")?.algorithm, .sha256)
+        XCTAssertNil(ExpectedChecksum.parse("sha256:abc")) // hex terlalu pendek tidak valid
         XCTAssertEqual(ExpectedChecksum.parse(String(repeating: "a", count: 64))?.algorithm, .sha256)
         XCTAssertEqual(ExpectedChecksum.parse(String(repeating: "a", count: 32))?.algorithm, .md5)
         XCTAssertNil(ExpectedChecksum.parse("not-hex"))
@@ -326,14 +330,14 @@ final class GettoCoreTests: XCTestCase {
     }
 
     func testIsAllowedIncomingURLAcceptsWebSchemes() {
-        for raw in ["http://example.com/f", "https://example.com/f", "HTTP://EXAMPLE.COM/f"] {
+        for raw in ["http://example.com/f", "https://example.com/f", "HTTP://EXAMPLE.COM/f",
+                    "ftp://example.com/f"] {
             XCTAssertTrue(URLRouter.isAllowedIncomingURL(raw), raw)
         }
     }
 
     func testIsAllowedIncomingURLRejectsNonWebSchemes() {
         let rejected = [
-            "ftp://example.com/f",
             "data:text/plain;base64,YWJj",
             "blob:https://example.com/8f14e45f",
             "file:///etc/passwd",

@@ -1,6 +1,11 @@
 // Fungsi murni (tanpa API Chrome / DOM) — dipakai background.js, popup.js, dan node:test.
 // Tidak ada dependency eksternal.
 
+// Versi ekstensi (sama dengan `version` di manifest.json) dan versi aplikasi
+// Getto minimal yang dibutuhkan untuk fitur takeover penuh.
+export const APP_VERSION = "1.1.0";
+export const MIN_APP_VERSION = "1.1";
+
 const HOST_RE = /^[a-z0-9.\-[\]:]+$/i;
 
 // Host yang dianggap valid: localhost, IPv4/IPv6 literal, atau hostname ber-label.
@@ -98,6 +103,16 @@ export function normalizePriority(raw) {
   if (v === "low" || v === "rendah") return "low";
   if (v === "high" || v === "tinggi") return "high";
   return "normal";
+}
+
+// Nilai numerik untuk payload HTTP `/add` (Swift menerima NSNumber, bukan String).
+// Konfigurasi di chrome.storage TETAP disimpan sebagai string ("low"/"normal"/"high").
+// Konvensi Getto (DownloadItem.swift): 0 = tinggi, 1 = normal, 2 = rendah.
+export function priorityToNumber(raw) {
+  const p = normalizePriority(raw);
+  if (p === "high") return 0;
+  if (p === "low") return 2;
+  return 1;
 }
 
 // Validasi JSON impor aturan situs. Mengembalikan null bila tidak valid.

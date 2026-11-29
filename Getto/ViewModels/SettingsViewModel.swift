@@ -20,7 +20,14 @@ final class SettingsViewModel: ObservableObject {
         }
     }
     @Published var nativeHostStatus: String = ""
+    /// Hasil pasang per browser (nama browser yang berhasil ditulis).
+    @Published var installResult: [String] = []
+    @Published var installError: String?
+    @Published var firefoxInstalled: Bool = false
+    /// Versi yt-dlp — sengaja TIDAK dipakai untuk pesan error.
     @Published var ytDlpVersion: String = ""
+    @Published var engineError: String?
+    @Published var isUpdatingEngine = false
 
     init() {
         settings = QueueManager.shared.settings
@@ -40,12 +47,30 @@ final class SettingsViewModel: ObservableObject {
         nativeHostStatus = NativeHostInstaller.isInstalled()
             ? NSLocalizedString("browser.installed", value: "Terpasang", comment: "")
             : NSLocalizedString("browser.notInstalled", value: "Belum dipasang", comment: "")
+        let firefox = NSHomeDirectory()
+            + "/Library/Application Support/Mozilla/NativeMessagingHosts/\(NativeHostInstaller.hostName).json"
+        firefoxInstalled = FileManager.default.fileExists(atPath: firefox)
     }
 
-    func installNativeHost(extensionID: String) {
-        let ok = NativeHostInstaller.install(extensionID: extensionID)
+    /// Pasang manifest. Mengembalikan daftar browser yang berhasil, supaya UI
+    /// bisa menampilkan hasil per browser (bukan sekadar "Terpasang").
+    @discardableResult
+    func installNativeHost(extensionID: String) -> [String] {
+        guard QueueManager.isValidExtensionID(extensionID) else {
+            installResult = []
+            installError = NSLocalizedString("err.badExtensionID",
+                                             value: "ID ekstensi tidak valid (harus 32 karakter a–p).",
+                                             comment: "")
+            return []
+        }
+        let installed = NativeHostInstaller.install(extensionID: extensionID)
+        installResult = installed
+        installError = installed.isEmpty
+            ? NSLocalizedString("err.installFailed", value: "Gagal menulis manifest ke browser mana pun.", comment: "")
+            : nil
         refreshNativeHostStatus()
-        Logger.log("NativeHost install: \(ok)")
+        Logger.log("NativeHost install: \(installed)")
+        return installed
     }
 
     /// Terapkan bahasa (id/en/sistem) via AppleLanguages per-app.
@@ -61,12 +86,22 @@ final class SettingsViewModel: ObservableObject {
     }
 
     func updateYtDlp() {
+        guard !isUpdatingEngine else { return }
+        isUpdatingEngine = true
+        engineError = nil
         Task {
             do {
                 let out = try await MediaEngine.shared.updateEngine()
-                await MainActor.run { self.ytDlpVersion = out }
+                await MainActor.run {
+                    self.ytDlpVersion = out
+                    self.isUpdatingEngine = false
+                }
             } catch {
-                await MainActor.run { self.ytDlpVersion = error.localizedDescription }
+                await MainActor.run {
+                    // Error tidak menimpa caption versi.
+                    self.engineError = error.localizedDescription
+                    self.isUpdatingEngine = false
+                }
             }
         }
     }

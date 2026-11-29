@@ -20,6 +20,13 @@ enum NativeHostInstaller {
     // ID stabil ekstensi (dari `key` di manifest — terverifikasi cocok).
     static let placeholderID = "anjndmaheigemhmlojnfbjnllcddokdl"
 
+    /// Firefox memakai folder dan format manifest berbeda (allowed_extensions).
+    static let firefoxDirectory = NSHomeDirectory()
+        + "/Library/Application Support/Mozilla/NativeMessagingHosts"
+    static let firefoxManifestURL = URL(fileURLWithPath: firefoxDirectory)
+        .appendingPathComponent("\(hostName).json")
+    static let firefoxExtensionID = "getto@getto.app"
+
     /// ID terakhir yang dipasang via tombol (tersimpan antar launch).
     static var savedExtensionID: String {
         let saved = UserDefaults.standard.string(forKey: idDefaultsKey) ?? ""
@@ -37,8 +44,8 @@ enum NativeHostInstaller {
             return []
         }
         UserDefaults.standard.set(id, forKey: idDefaultsKey)
-        let installed = writeManifest(extensionID: id)
-        _ = writeFirefoxManifest()
+        var installed = writeManifest(extensionID: id)
+        if writeFirefoxManifest() { installed.append("Firefox") }
         return installed
     }
 
@@ -50,21 +57,35 @@ enum NativeHostInstaller {
         var needsWrite = false
         for (_, dir) in browserPaths {
             let url = URL(fileURLWithPath: (dir as NSString).appendingPathComponent("\(hostName).json"))
-            guard let data = try? Data(contentsOf: url),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let path = json["path"] as? String,
-                  path == hostBinary.path,
-                  let origins = json["allowed_origins"] as? [String],
-                  origins == ["chrome-extension://\(savedExtensionID)/"] else {
+            guard manifestIsValid(at: url, hostBinary: hostBinary) else {
                 needsWrite = true
                 break
             }
         }
+        // Firefox tidak boleh terlewat: manifest yang dihapus harus dibuat lagi
+        // secara mandiri walaupun manifest Chromium masih valid.
+        let needsFirefoxWrite = !manifestIsValid(at: firefoxManifestURL, hostBinary: hostBinary)
         if needsWrite {
-            Logger.log("NativeHost repair (path/ID berubah)")
+            Logger.log("NativeHost repair Chromium (path/ID berubah)")
             writeManifest(extensionID: savedExtensionID)
+        }
+        if needsFirefoxWrite {
+            Logger.log("NativeHost repair Firefox (manifest absen/path berubah)")
             _ = writeFirefoxManifest()
         }
+    }
+
+    /// Validasi manifest generik: nama, path biner, tipe, dan daftar ID.
+    private static func manifestIsValid(at url: URL, hostBinary: URL) -> Bool {
+        guard let data = try? Data(contentsOf: url),
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              json["name"] as? String == hostName,
+              json["path"] as? String == hostBinary.path,
+              json["type"] as? String == "stdio" else { return false }
+        if url.path == firefoxManifestURL.path {
+            return json["allowed_extensions"] as? [String] == [firefoxExtensionID]
+        }
+        return json["allowed_origins"] as? [String] == ["chrome-extension://\(savedExtensionID)/"]
     }
 
     private static func currentHostBinary() -> URL? {
@@ -106,7 +127,7 @@ enum NativeHostInstaller {
     @discardableResult
     private static func writeFirefoxManifest() -> Bool {
         guard let hostBinary = currentHostBinary() else { return false }
-        let dir = NSHomeDirectory() + "/Library/Application Support/Mozilla/NativeMessagingHosts"
+        let dir = firefoxDirectory
         do {
             try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
             let manifest: [String: Any] = [
@@ -114,7 +135,7 @@ enum NativeHostInstaller {
                 "description": "Getto download manager native host",
                 "path": hostBinary.path,
                 "type": "stdio",
-                "allowed_extensions": ["getto@getto.app"]
+                "allowed_extensions": [firefoxExtensionID]
             ]
             let data = try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys])
             try data.write(to: URL(fileURLWithPath: (dir as NSString).appendingPathComponent("\(hostName).json")), options: .atomic)
@@ -128,6 +149,7 @@ enum NativeHostInstaller {
 
     static func isInstalled() -> Bool {
         let fm = FileManager.default
+        if fm.fileExists(atPath: firefoxManifestURL.path) { return true }
         return browserPaths.contains { (_, dir) in
             fm.fileExists(atPath: (dir as NSString).appendingPathComponent("\(hostName).json"))
         }

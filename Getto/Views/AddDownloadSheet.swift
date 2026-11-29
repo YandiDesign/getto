@@ -28,12 +28,22 @@ struct AddDownloadSheet: View {
     @State private var playlistSelected: Set<String> = []
     @State private var loadingPlaylist = false
     @State private var playlistError: String?
+    /// URL playwright yang sedang dimuat — dipakai untuk membuang hasil usang.
+    @State private var playlistURL: String?
+    @State private var speedLimitError = false
+    /// Teks awal dari sheet (dilewatkan GettoApp saat quick-paste / ⌘V).
+    @State private var initialText: String
+
+    init(queue: QueueManager, initialText: String = "") {
+        self.queue = queue
+        _initialText = State(initialValue: initialText)
+    }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 12) {
             Text(NSLocalizedString("add.title", value: "Tambah Unduhan", comment: ""))
-                .font(.system(size: 16, weight: .bold, design: .rounded))
+                .font(gettoFont(16, weight: .bold, design: .rounded))
 
             // Kotak link FIXED agar tombol selalu terlihat (tidak melar)
             ZStack(alignment: .topLeading) {
@@ -44,7 +54,7 @@ struct AddDownloadSheet: View {
                             .strokeBorder(Color.secondary.opacity(0.3), lineWidth: 1)
                     )
                 TextEditor(text: $linkText)
-                    .font(.system(size: 12.5))
+                    .font(gettoFont(12.5))
                     .frame(height: 64)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 4)
@@ -52,7 +62,7 @@ struct AddDownloadSheet: View {
                     .background(Color.clear)
                 if linkText.isEmpty {
                     Text(NSLocalizedString("add.linkPlaceholder", value: "Tempel satu link per baris…", comment: ""))
-                        .font(.system(size: 12.5))
+                        .font(gettoFont(12.5))
                         .foregroundColor(.secondary)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 12)
@@ -71,33 +81,8 @@ struct AddDownloadSheet: View {
                 Text(err).font(.caption).foregroundColor(.red).lineLimit(3)
             }
             if let p = preview {
-                HStack(spacing: 12) {
-                    AsyncImage(url: URL(string: p.thumbnailURL ?? "")) { img in
-                        img.resizable().scaledToFill()
-                    } placeholder: {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(Color.secondary.opacity(0.15))
-                            Image(systemName: "photo")
-                                .font(.title)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    .frame(width: 168, height: 96)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(p.title)
-                            .font(.system(size: 15, weight: .semibold))
-                            .lineLimit(2)
-                        if let ch = p.channel {
-                            Text(ch).font(.system(size: 12.5)).foregroundColor(.secondary).lineLimit(1)
-                        }
-                        Text(p.durationString).font(.system(size: 12)).foregroundColor(.secondary)
-                    }
-                    Spacer()
-                }
-                .padding(10)
-                .glassCard(radius: 14)
+                // View pratinjau terpusat (dulu duplikat mati).
+                MediaPreviewSheet(info: p)
             }
 
             // Pilihan kualitas/format — tampil selama link adalah video,
@@ -167,10 +152,16 @@ struct AddDownloadSheet: View {
                     TextField(NSLocalizedString("add.username", value: "Username", comment: ""), text: $username)
                     SecureField(NSLocalizedString("add.password", value: "Password", comment: ""), text: $password)
                 }
-                HStack {
-                    Text(NSLocalizedString("item.speedLimit", value: "Batas kecepatan (KB/s, 0 = global)", comment: ""))
-                    TextField("0", value: $speedLimit, formatter: NumberFormatter())
-                        .frame(width: 80)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text(NSLocalizedString("item.speedLimit", value: "Batas kecepatan (KB/s, 0 = global)", comment: ""))
+                        TextField("0", value: clampedSpeedLimit, formatter: NumberFormatter())
+                            .frame(width: 80)
+                    }
+                    if speedLimitError {
+                        Text(NSLocalizedString("err.negativeValue", value: "Nilai tidak boleh negatif.", comment: ""))
+                            .font(.caption2).foregroundColor(.red)
+                    }
                 }
                 TextField(NSLocalizedString("add.checksumHint", value: "Checksum (md5:… atau sha256:…)", comment: ""), text: $checksumText)
                 Toggle(NSLocalizedString("schedule.custom", value: "Jadwalkan…", comment: ""), isOn: $scheduleEnabled)
@@ -188,7 +179,7 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
                     .noFocusRing()
                 Button(action: add) {
                     Text(NSLocalizedString("common.download", value: "Unduh", comment: ""))
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(gettoFont(13.5, weight: .semibold))
                         .foregroundColor(.white)
                         .padding(.horizontal, 22)
                         .padding(.vertical, 8)
@@ -208,11 +199,17 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
         .padding(20)
         .frame(minWidth: 540, idealWidth: 580)
         .onAppear {
-            // Autofill dari clipboard saat sheet dibuka
-            let urls = ClipboardService.urlsInClipboard()
-            if !urls.isEmpty && linkText.isEmpty {
-                linkText = urls.joined(separator: "\n")
+            // Teks dari quick-paste / ⌘V / menu bar lebih utama daripada clipboard.
+            if !initialText.isEmpty && linkText.isEmpty {
+                linkText = initialText
                 detectVideo()
+            } else {
+                // Autofill dari clipboard saat sheet dibuka
+                let urls = ClipboardService.urlsInClipboard()
+                if !urls.isEmpty && linkText.isEmpty {
+                    linkText = urls.joined(separator: "\n")
+                    detectVideo()
+                }
             }
         }
         // Esc menutup sheet walau fokus ada di TextEditor/Picker.
@@ -226,6 +223,19 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
                 onAdd: { addPlaylistEntries($0) }
             )
         }
+    }
+
+    /// Batas kecepatan tidak boleh negatif; clamp dan beri petunjuk inline.
+    private var clampedSpeedLimit: Binding<Int> {
+        Binding(get: { speedLimit }, set: { value in
+            if value < 0 {
+                speedLimitError = true
+                speedLimit = 0
+            } else {
+                speedLimitError = false
+                speedLimit = value
+            }
+        })
     }
 
     private func optionRow<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
@@ -244,6 +254,13 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
         previewTask?.cancel()
         let first = linkText.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespaces) ?? ""
         isVideoLink = ClipboardService.isVideoURL(first)
+        // Link baru: jangan biarkan judul/gambar pratinjau lama tampil
+        // sementara yt-dlp memuat yang baru (bug pratinjau basi).
+        if previewURL != first {
+            preview = nil
+            playlistURL = nil
+            playlistError = nil
+        }
         guard isVideoLink, !first.isEmpty else {
             preview = nil; previewURL = nil; previewError = nil; loadingPreview = false
             return
@@ -263,12 +280,12 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
                     cookiesFromBrowser: queue.settings.cookiesFromBrowser,
                     proxy: proxy)
                 await MainActor.run {
-                    guard previewURL == first else { return } // hasil usang, abaikan
+                    guard !Task.isCancelled, previewURL == first else { return } // hasil usang, abaikan
                     preview = info; loadingPreview = false
                 }
             } catch {
                 await MainActor.run {
-                    guard previewURL == first else { return } // hasil usang, abaikan
+                    guard !Task.isCancelled, previewURL == first else { return } // hasil usang, abaikan
                     loadingPreview = false; preview = nil
                     previewError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 }
@@ -301,6 +318,7 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
         playlistError = nil
         previewTask?.cancel()
         let url = first
+        playlistURL = url
         let headers = collectedHeaders()
         let browserCookies = queue.settings.cookiesFromBrowser
         previewTask = Task {
@@ -308,6 +326,8 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
                 let entries = try await MediaEngine.shared.fetchPlaylistEntries(
                     urlString: url, headers: headers, cookiesFromBrowser: browserCookies)
                 await MainActor.run {
+                    // Sheet bisa ditutup / link diubah saat fetch berjalan.
+                    guard !Task.isCancelled, playlistURL == url else { return }
                     loadingPlaylist = false
                     if entries.isEmpty {
                         playlistError = NSLocalizedString("add.playlist.empty", value: "Playlist kosong atau tidak didukung.", comment: "")
@@ -319,6 +339,7 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
                 }
             } catch {
                 await MainActor.run {
+                    guard !Task.isCancelled, playlistURL == url else { return }
                     loadingPlaylist = false
                     playlistError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 }
@@ -329,18 +350,20 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
     private func addPlaylistEntries(_ entries: [MediaInfo]) {
         guard !entries.isEmpty else { return }
         let urls = entries.compactMap { $0.webpageURL }.joined(separator: "\n")
+        let existingIDs = Set(queue.items.map { $0.id })
         let created = queue.addLinks(urls, headers: collectedHeaders())
-        if !checksumText.isEmpty { queue.setChecksum(created, raw: checksumText) }
+        let fresh = created.filter { !existingIDs.contains($0.id) }
+        if !checksumText.isEmpty { queue.setChecksum(fresh, raw: checksumText) }
         var opts = mediaOptions
         opts.subtitleLangs = subtitleLangs
             .components(separatedBy: ",")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
             .filter { !$0.isEmpty }
-        queue.applyMediaOptions(ids: created.map { $0.id }, options: opts)
-        if scheduleEnabled { queue.schedule(created, at: scheduledDate) }
-        if speedLimit > 0 { queue.setSpeedLimit(created, kbps: speedLimit) }
+        queue.applyMediaOptions(ids: fresh.map { $0.id }, options: opts)
+        if scheduleEnabled { queue.schedule(fresh, at: scheduledDate) }
+        if speedLimit > 0 { queue.setSpeedLimit(fresh, kbps: speedLimit) }
         for info in entries {
-            guard let match = created.first(where: {
+            guard let match = fresh.first(where: {
                 $0.urlString == info.webpageURL || $0.urlString == info.webpageURL?.replacingOccurrences(of: "https://", with: "http://")
             }) else { continue }
             let ext = opts.audioOnly ? opts.audioFormat.rawValue : opts.container.rawValue
@@ -358,22 +381,30 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
             .components(separatedBy: ",")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
             .filter { !$0.isEmpty }
+        // Bedakan item yang benar-benar baru dari duplikat yang sudah ada:
+        // addLinks() mengembalikan item lama untuk URL aktif yang sama.
+        let existingIDs = Set(queue.items.map { $0.id })
         let created = queue.addLinks(linkText, headers: headers)
-        if !checksumText.isEmpty { queue.setChecksum(created, raw: checksumText) }
+        let fresh = created.filter { !existingIDs.contains($0.id) }
+        if !checksumText.isEmpty { queue.setChecksum(fresh, raw: checksumText) }
         // Opsi ini hanya untuk unduhan kali ini — default global tidak diubah.
         if isVideoLink {
-            queue.applyMediaOptions(ids: created.map { $0.id }, options: perItemOptions)
+            queue.applyMediaOptions(ids: fresh.map { $0.id }, options: perItemOptions)
         }
         if scheduleEnabled {
-            queue.schedule(created, at: scheduledDate)
+            queue.schedule(fresh, at: scheduledDate)
         }
         if speedLimit > 0 {
-            queue.setSpeedLimit(created, kbps: speedLimit)
+            queue.setSpeedLimit(fresh, kbps: speedLimit)
         }
-        // Ganti nama placeholder ("watch.mp4") dengan judul asli pratinjau — hanya untuk item baru.
-        if let info = preview, let first = created.first(where: { $0.status == .queued }) {
+        // Ganti nama placeholder ("watch.mp4") dengan judul pratinjau HANYA
+        // bila pratinjau masih cocok dengan baris pertama dan itemnya baru.
+        let firstLine = linkText.components(separatedBy: .newlines).first?
+            .trimmingCharacters(in: .whitespaces) ?? ""
+        if let info = preview, previewURL == firstLine,
+           let match = fresh.first(where: { $0.status == .queued }) {
             let ext = perItemOptions.audioOnly ? perItemOptions.audioFormat.rawValue : perItemOptions.container.rawValue
-            queue.applyMediaTitle(id: first.id, title: info.title, ext: ext,
+            queue.applyMediaTitle(id: match.id, title: info.title, ext: ext,
                                   videoID: info.videoId, quality: perItemOptions.quality.rawValue)
         }
         dismiss()
@@ -461,14 +492,15 @@ struct PlaylistPickerSheet: View {
             }
             List(entries) { info in
                 HStack(spacing: 10) {
-                    Image(systemName: selected.contains(info.id) ? "checkmark.circle.fill" : "circle")
-                        .foregroundColor(selected.contains(info.id) ? Color.accentColor : .secondary)
-                        .onTapGesture {
-                            if selected.contains(info.id) { selected.remove(info.id) }
-                            else { selected.insert(info.id) }
-                        }
+                    Toggle("", isOn: Binding(
+                        get: { selected.contains(info.id) },
+                        set: { on in if on { selected.insert(info.id) } else { selected.remove(info.id) } }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.checkbox)
+                    .accessibilityLabel(info.title)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(info.title).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
+                        Text(info.title).font(gettoFont(12.5, weight: .medium)).lineLimit(1)
                         HStack(spacing: 8) {
                             Text(info.channel ?? info.extractor ?? "").font(.caption).foregroundColor(.secondary)
                             Text(info.durationString).font(.caption).foregroundColor(.secondary)

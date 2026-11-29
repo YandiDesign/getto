@@ -24,8 +24,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let sheetOpen = (keyWindow?.attachedSheet != nil) || (keyWindow?.sheetParent != nil)
             let cmd = event.modifierFlags.contains(.command)
             // ⌘A saat mode pilih → pilih semua yang terlihat di daftar.
-            if vm.selectionMode, cmd, event.keyCode == 0, !event.modifierFlags.contains(.option),
-               !sheetOpen {
+            // Jangan rebut ⌘A bila fokus ada di kolom teks (field harus bisa
+            // Select All seperti biasa). `charactersIgnoringModifiers` dipakai
+            // supaya tidak bergantung pada ANSI keyCode keyboard layout.
+            let selectAllKey = event.charactersIgnoringModifiers?.lowercased() == "a"
+            if vm.selectionMode, cmd, selectAllKey, !event.modifierFlags.contains(.option),
+               !inText, !sheetOpen {
                 let list = vm.filtered(QueueManager.shared.items)
                 vm.setAllChecked(!vm.allChecked(in: list), in: list)
                 return nil

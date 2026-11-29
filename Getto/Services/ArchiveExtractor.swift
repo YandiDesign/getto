@@ -1,0 +1,223 @@
+import Foundation
+
+/// Ekstraksi arsip yang tidak mempercayai isi arsip (download dari internet).
+///
+/// Arsip tidak pernah diekstrak langsung ke folder tujuan: daftar entri
+/// diverifikasi dulu, lalu isi diekstrak ke direktori sementara unik,
+/// diverifikasi ulang, dan baru dipindahkan ke tujuan.
+enum ArchiveExtractorError: LocalizedError {
+    case unsupportedFormat
+    case sourceMissing
+    case toolUnavailable
+    case unsafeEntry(String)
+    case listingFailed(String)
+    case extractionFailed(String)
+    case emptyArchive
+
+    var errorDescription: String? {
+        switch self {
+        case .unsupportedFormat:
+            return NSLocalizedString("err.archiveFormat",
+                value: "Format arsip tidak didukung untuk ekstraksi otomatis.", comment: "")
+        case .sourceMissing:
+            return NSLocalizedString("err.archiveMissing",
+                value: "File arsip tidak ditemukan.", comment: "")
+        case .toolUnavailable:
+            return NSLocalizedString("err.archiveTool",
+                value: "Alat ekstraksi arsip tidak tersedia.", comment: "")
+        case .unsafeEntry(let name):
+            return String(format: NSLocalizedString("err.archiveUnsafe",
+                value: "Arsip mengandung entri tidak aman (%@) dan tidak diekstrak.", comment: ""), name)
+        case .listingFailed(let detail):
+            return String(format: NSLocalizedString("err.archiveList",
+                value: "Gagal membaca daftar isi arsip: %@", comment: ""), detail)
+        case .extractionFailed(let detail):
+            return String(format: NSLocalizedString("err.archiveExtract",
+                value: "Gagal mengekstrak arsip: %@", comment: ""), detail)
+        case .emptyArchive:
+            return NSLocalizedString("err.archiveEmpty",
+                value: "Arsip tidak memiliki entri yang bisa diekstrak.", comment: "")
+        }
+    }
+}
+
+enum ArchiveExtractor {
+    /// zip/tar/gz/bz2/xz lewat bsdtar; rar/7z juga lewat libarchive (bsdtar)
+    /// bila tersedia. `unzip` dipakai sebagai fallback untuk zip.
+    static let supportedExtensions: Set<String> = [
+        "zip", "tar", "gz", "bz2", "xz", "tgz", "rar", "7z"
+    ]
+
+    static func isSupported(_ file: URL) -> Bool {
+        supportedExtensions.contains(file.pathExtension.lowercased())
+    }
+
+    /// Ekstrak `archive` ke `destinationDirectory` dan kembalikan URL hasil
+    /// (file/folder tingkat atas) yang sudah dipindahkan ke tujuan.
+    @discardableResult
+    static func extract(archive: URL, into destinationDirectory: URL) throws -> [URL] {
+        guard isSupported(archive) else { throw ArchiveExtractorError.unsupportedFormat }
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: archive.path, isDirectory: &isDir), !isDir.boolValue else {
+            throw ArchiveExtractorError.sourceMissing
+        }
+        let bsdTar = "/usr/bin/tar"
+        let hasBSDTar = fm.isExecutableFile(atPath: bsdTar)
+        let hasUnzip = fm.isExecutableFile(atPath: "/usr/bin/unzip")
+        guard hasBSDTar || (archive.pathExtension.lowercased() == "zip" && hasUnzip) else {
+            throw ArchiveExtractorError.toolUnavailable
+        }
+
+        try fm.createDirectory(at: destinationDirectory, withIntermediateDirectories: true)
+        let temp = destinationDirectory
+            .appendingPathComponent(".getto-extract-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: temp) }
+
+        // 1) Daftar entri + tipe entri SEBELUM menulis apa pun.
+        var names: [String] = []
+        if hasBSDTar {
+            let listing = try run(executable: bsdTar, arguments: ["-tf", archive.path])
+            guard listing.status == 0 else {
+                throw ArchiveExtractorError.listingFailed(listing.output.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            names = listing.output.split(separator: "\n").map(String.init)
+                .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            let verbose = try run(executable: bsdTar, arguments: ["-tvf", archive.path])
+            guard verbose.status == 0 else {
+                throw ArchiveExtractorError.listingFailed(verbose.output.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            for line in verbose.output.split(separator: "\n") where !line.isEmpty {
+                // Karakter pertama = tipe: '-' regular, 'd' direktori.
+                // 'l' symlink, 'b'/'c' device, 'p' fifo, 'h' hardlink → tolak.
+                guard let type = line.first, type == "-" || type == "d" else {
+                    throw ArchiveExtractorError.unsafeEntry(String(line.prefix(80)))
+                }
+                // bsdtar menampilkan symlink sebagai "link -> target".
+                if line.contains(" -> ") {
+                    throw ArchiveExtractorError.unsafeEntry(String(line.prefix(80)))
+                }
+            }
+        } else {
+            // Fallback zip tanpa bsdtar: daftar nama saja; symlink terdeteksi
+            // pada verifikasi pasca-ekstraksi di bawah.
+            let listing = try run(executable: "/usr/bin/unzip", arguments: ["-Z1", archive.path])
+            guard listing.status == 0 else {
+                throw ArchiveExtractorError.listingFailed(listing.output.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            names = listing.output.split(separator: "\n").map(String.init)
+                .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        }
+        for name in names { try validate(entry: name) }
+
+        // 2) Ekstrak ke direktori sementara (tidak langsung ke tujuan).
+        let args = hasBSDTar
+            ? ["-xf", archive.path, "-C", temp.path, "--no-same-owner", "--no-same-permissions"]
+            : ["-o", archive.path, "-d", temp.path]
+        let extraction = try run(executable: hasBSDTar ? bsdTar : "/usr/bin/unzip", arguments: args)
+        guard extraction.status == 0 else {
+            throw ArchiveExtractorError.extractionFailed(
+                extraction.output.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+
+        // 3) Verifikasi ulang hasil di temp sebelum dipindahkan (defense in depth).
+        let written = try fm.subpathsOfDirectory(atPath: temp.path)
+        for relative in written {
+            try validate(entry: relative)
+            let full = (temp.path as NSString).appendingPathComponent(relative)
+            guard let attrs = try? fm.attributesOfItem(atPath: full),
+                  let type = attrs[.type] as? FileAttributeType else { continue }
+            if type == .typeSymbolicLink || type == .typeBlockSpecial ||
+               type == .typeCharacterSpecial {
+                throw ArchiveExtractorError.unsafeEntry(relative)
+            }
+        }
+
+        // 4) Pindahkan hanya entri tingkat atas yang sudah tervalidasi.
+        let topLevel = (try? fm.contentsOfDirectory(atPath: temp.path)) ?? []
+        guard !topLevel.isEmpty else { throw ArchiveExtractorError.emptyArchive }
+        var moved: [URL] = []
+        moved.reserveCapacity(topLevel.count)
+        for name in topLevel {
+            let source = temp.appendingPathComponent(name)
+            let target = uniqueDestination(for: name, in: destinationDirectory)
+            do {
+                try fm.moveItem(at: source, to: target)
+                moved.append(target)
+            } catch {
+                throw ArchiveExtractorError.extractionFailed(error.localizedDescription)
+            }
+        }
+        return moved
+    }
+
+    /// Tolak path absolut, drive letter, `..`, backslash (Windows-style), dan
+    /// karakter kontrol. Named pipe / symlink sudah ditolak dari daftar tipe.
+    private static func validate(entry: String) throws {
+        guard !entry.isEmpty,
+              !entry.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else {
+            throw ArchiveExtractorError.unsafeEntry(String(entry.prefix(80)))
+        }
+        let normalized = entry.replacingOccurrences(of: "\\", with: "/")
+        guard !normalized.hasPrefix("/") else {
+            throw ArchiveExtractorError.unsafeEntry(entry)
+        }
+        if normalized.count >= 2, normalized.dropFirst().first == ":" {
+            throw ArchiveExtractorError.unsafeEntry(entry)
+        }
+        let components = normalized.split(separator: "/", omittingEmptySubsequences: true)
+        guard !components.isEmpty, !components.contains(where: { $0 == ".." }) else {
+            throw ArchiveExtractorError.unsafeEntry(entry)
+        }
+    }
+
+    private static func uniqueDestination(for name: String, in directory: URL) -> URL {
+        let fm = FileManager.default
+        let safe = (name as NSString).lastPathComponent
+        var candidate = safe
+        let base = (safe as NSString).deletingPathExtension
+        let ext = (safe as NSString).pathExtension
+        var n = 1
+        while fm.fileExists(atPath: directory.appendingPathComponent(candidate).path) {
+            candidate = ext.isEmpty ? "\(base) (\(n))" : "\(base) (\(n)).\(ext)"
+            n += 1
+        }
+        return directory.appendingPathComponent(candidate)
+    }
+
+    /// Jalankan tool dan kumpulkan output sambil berjalan agar pipe 64KB
+    /// tidak penuh saat arsip berisi ribuan entri.
+    private static func run(executable: String, arguments: [String]) throws -> (output: String, status: Int32) {
+        guard FileManager.default.isExecutableFile(atPath: executable) else {
+            throw ArchiveExtractorError.toolUnavailable
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        final class OutputBox { var data = Data() }
+        let box = OutputBox()
+        let boxLock = NSLock()
+        pipe.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            guard !chunk.isEmpty else { return }
+            boxLock.lock(); box.data.append(chunk); boxLock.unlock()
+        }
+        do {
+            try process.run()
+        } catch {
+            pipe.fileHandleForReading.readabilityHandler = nil
+            throw ArchiveExtractorError.extractionFailed(error.localizedDescription)
+        }
+        process.waitUntilExit()
+        pipe.fileHandleForReading.readabilityHandler = nil
+        boxLock.lock()
+        box.data.append(pipe.fileHandleForReading.readDataToEndOfFile())
+        let text = String(data: box.data, encoding: .utf8) ?? ""
+        boxLock.unlock()
+        return (text, process.terminationStatus)
+    }
+}

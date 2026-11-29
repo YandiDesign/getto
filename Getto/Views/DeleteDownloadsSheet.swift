@@ -40,16 +40,16 @@ struct DeleteDownloadsSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: "trash")
-                    .font(.system(size: 26, weight: .medium))
+                    .font(gettoFont(26, weight: .medium))
                     .foregroundColor(.red)
                     .frame(width: 44, height: 44)
                     .background(Circle().fill(Color.red.opacity(0.12)))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title)
-                        .font(.system(size: 15, weight: .bold))
+                        .font(gettoFont(15, weight: .bold))
                     if let subtitleName {
                         Text(subtitleName)
-                            .font(.system(size: 12))
+                            .font(gettoFont(12))
                             .foregroundColor(.secondary)
                             .lineLimit(2)
                             .truncationMode(.middle)
@@ -58,12 +58,12 @@ struct DeleteDownloadsSheet: View {
                         Text(NSLocalizedString("delete.body.noFile",
                                               value: "Tidak ada berkas unduhan di disk untuk item ini.",
                                               comment: ""))
-                            .font(.system(size: 12))
+                            .font(gettoFont(12))
                             .foregroundColor(.secondary)
                     } else if freedBytes > 0 {
                         Text(String(format: NSLocalizedString("delete.body.free", value: "%@ akan dipindahkan ke Sampah.", comment: ""),
                                    formatBytes(freedBytes)))
-                            .font(.system(size: 12))
+                            .font(gettoFont(12))
                             .foregroundColor(.secondary)
                     }
                 }
@@ -116,24 +116,24 @@ struct DeleteDownloadsSheet: View {
                               destructive: Bool,
                               compact: Bool = false,
                               action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button(role: destructive ? .destructive : nil, action: action) {
             HStack(spacing: 10) {
                 Image(systemName: icon)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(gettoFont(13, weight: .semibold))
                     .foregroundColor(destructive ? .red : .primary)
                     .frame(width: 22)
                 if let subtitle {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(title)
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(gettoFont(13, weight: .semibold))
                             .foregroundColor(destructive ? .red : .primary)
                         Text(subtitle)
-                            .font(.system(size: 11))
+                            .font(gettoFont(11))
                             .foregroundColor(.secondary)
                     }
                 } else {
                     Text(title)
-                        .font(.system(size: 13, weight: compact ? .regular : .semibold))
+                        .font(gettoFont(13, weight: compact ? .regular : .semibold))
                         .foregroundColor(.primary)
                 }
                 Spacer(minLength: 0)
@@ -152,5 +152,11 @@ struct DeleteDownloadsSheet: View {
         .buttonStyle(.plain)
         .noFocusRing()
         .accessibilityLabel(title)
+        // `AccessibilityTraits.isDefaultAction` tidak tersedia di SDK macOS 13.
+        // Tombol destructive sudah memakai ButtonRole.destructive; beri hint
+        // bahwa ini aksi utama sheet.
+        .accessibilityHint(destructive && !compact
+            ? NSLocalizedString("a11y.defaultActionHint", value: "Aksi utama", comment: "")
+            : "")
     }
 }

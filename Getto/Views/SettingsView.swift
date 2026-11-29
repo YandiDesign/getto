@@ -7,12 +7,16 @@ private func tr(_ key: String, _ fallback: String) -> String {
 /// Jendela Pengaturan bergaya tab toolbar (macOS 13: TabView).
 struct SettingsView: View {
     @ObservedObject var vm: SettingsViewModel
-    @State private var extensionID: String = NativeHostInstaller.placeholderID
+    /// Mulai dari ID yang benar-benar tersimpan, bukan placeholder — kalau
+    /// tidak, sekali klik "Pasang integrasi" bisa menimpa allowed_origins yang
+    /// sudah bekerja dengan ID contoh.
+    @State private var extensionID: String = NativeHostInstaller.savedExtensionID
     @AppStorage("getto.appearance") private var appearance: String = "system"
     @AppStorage("getto.language") private var language: String = "system"
     @State private var showRestartHint = false
     @State private var showResetConfirm = false
     @State private var showInlineLog = false
+    @State private var portInputError = false
 
     var body: some View {
         TabView {
@@ -92,7 +96,7 @@ struct SettingsView: View {
             Stepper(String(format: tr("settings.engineRetry", "Retry mesin gagal: %d kali"), vm.settings.maxEngineRetryAttempts), value: $vm.settings.maxEngineRetryAttempts, in: 0...5)
             HStack {
                 Text(tr("settings.speedLimit", "Batas kecepatan global (KB/s, 0 = tanpa batas)"))
-                TextField("0", value: $vm.settings.globalSpeedLimitKBps, formatter: NumberFormatter())
+                TextField("0", value: nonNegativeInt($vm.settings.globalSpeedLimitKBps), formatter: NumberFormatter())
                     .frame(width: 80)
             }
             Toggle(tr("settings.scheduleBandwidth", "Jadwalkan batas kecepatan per jam"), isOn: $vm.settings.bandwidthScheduleEnabled)
@@ -100,12 +104,12 @@ struct SettingsView: View {
                 Group {
                     HStack {
                         Text(tr("settings.window", "Jendela (jam 0–23)"))
-                        TextField("0", value: $vm.settings.bandwidthStartHour, formatter: NumberFormatter()).frame(width: 46)
+                        TextField("0", value: clampedInt($vm.settings.bandwidthStartHour, 0...23), formatter: NumberFormatter()).frame(width: 46)
                         Text("→")
-                        TextField("0", value: $vm.settings.bandwidthEndHour, formatter: NumberFormatter()).frame(width: 46)
+                        TextField("0", value: clampedInt($vm.settings.bandwidthEndHour, 0...23), formatter: NumberFormatter()).frame(width: 46)
                         Spacer()
                         Text(tr("settings.limit", "Batas KB/s"))
-                        TextField("0", value: $vm.settings.scheduledSpeedLimitKBps, formatter: NumberFormatter()).frame(width: 70)
+                        TextField("0", value: nonNegativeInt($vm.settings.scheduledSpeedLimitKBps), formatter: NumberFormatter()).frame(width: 70)
                     }
                     Text(tr("settings.windowNote", "Contoh 23 → 7 berarti malam sampai pagi. Mode lambat selalu mengalahkan jadwal."))
                         .font(.caption).foregroundColor(.secondary)
@@ -120,7 +124,12 @@ struct SettingsView: View {
     }
 
     private var videoTab: some View {
-        Form {
+        Form { videoTabContent }
+            .onAppear { vm.checkYtDlpVersion() }
+    }
+
+    private var videoTabContent: some View {
+        VStack(alignment: .leading, spacing: 8) {
             Picker(tr("settings.defQuality", "Kualitas default"), selection: $vm.settings.defaultQuality) {
                 ForEach(MediaQuality.allCases, id: \.self) { q in Text(q.label).tag(q) }
             }
@@ -163,12 +172,32 @@ struct SettingsView: View {
                 .textFieldStyle(.roundedBorder)
                 Toggle(tr("add.embed", "Embed"), isOn: $vm.settings.defaultEmbedSubtitle)
             }
+            engineUpdateRow
+        }
+    }
+
+    private var engineUpdateRow: some View {
+        VStack(alignment: .leading, spacing: 2) {
             HStack {
                 Button(tr("settings.updateEngine", "Perbarui mesin yt-dlp")) { vm.updateYtDlp() }
                     .noFocusRing()
-                Text(vm.ytDlpVersion).font(.caption).foregroundColor(.secondary)
+                    .disabled(vm.isUpdatingEngine)
+                if vm.isUpdatingEngine {
+                    ProgressView()
+                        .accessibilityLabel(tr("settings.updateEngine.running", "Memperbarui yt-dlp…"))
+                }
+                Text(vm.ytDlpVersion)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
-            .onAppear { vm.checkYtDlpVersion() }
+            if let engineError = vm.engineError {
+                Text(engineError)
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .lineLimit(2)
+            }
         }
     }
 
@@ -176,22 +205,26 @@ struct SettingsView: View {
         Form {
             HStack {
                 Text(tr("settings.inPort", "Port masuk"))
-                TextField("port", value: $vm.settings.torrentPort, formatter: NumberFormatter()).frame(width: 80)
+                TextField("port", value: torrentPortBinding, formatter: NumberFormatter()).frame(width: 80)
+            }
+            if portInputError {
+                Text(tr("err.badTorrentPort", "Port torrent tidak valid (harus 1–65535)."))
+                    .font(.caption2).foregroundColor(.red)
             }
             HStack {
                 Text(tr("settings.dlLimit", "Batas unduh (KB/s, 0 = tanpa batas)"))
-                TextField("0", value: $vm.settings.torrentDownloadLimitKBps, formatter: NumberFormatter()).frame(width: 80)
+                TextField("0", value: nonNegativeInt($vm.settings.torrentDownloadLimitKBps), formatter: NumberFormatter()).frame(width: 80)
             }
             HStack {
                 Text(tr("settings.ulLimit", "Batas unggah (KB/s, 0 = tanpa batas)"))
-                TextField("0", value: $vm.settings.torrentUploadLimitKBps, formatter: NumberFormatter()).frame(width: 80)
+                TextField("0", value: nonNegativeInt($vm.settings.torrentUploadLimitKBps), formatter: NumberFormatter()).frame(width: 80)
             }
-            Toggle("DHT", isOn: $vm.settings.torrentDHT)
+            Toggle(tr("DHT", "DHT"), isOn: $vm.settings.torrentDHT)
             Toggle(tr("settings.pex", "Peer Exchange (PEX)"), isOn: $vm.settings.torrentPEX)
             Toggle(tr("settings.encryption", "Enkripsi"), isOn: $vm.settings.torrentEncryption)
             HStack {
                 Text(tr("settings.seedRatio", "Batas rasio seeding"))
-                TextField("1.0", value: $vm.settings.torrentSeedRatioLimit, formatter: NumberFormatter()).frame(width: 80)
+                TextField("1.0", value: nonNegativeDouble($vm.settings.torrentSeedRatioLimit), formatter: NumberFormatter()).frame(width: 80)
             }
             Toggle(tr("settings.handleMagnet", "Tangani magnet link"), isOn: $vm.settings.handleMagnetLinksEnabled)
             Toggle(tr("settings.handleTorrent", "Tangani file .torrent"), isOn: $vm.settings.handleTorrentFilesEnabled)
@@ -220,20 +253,47 @@ struct SettingsView: View {
     private var browserTab: some View {
         Form {
             LabeledContent(tr("settings.extStatus", "Status ekstensi"), value: vm.nativeHostStatus)
+            LabeledContent(tr("browser.firefox", "Firefox"),
+                           value: vm.firefoxInstalled
+                               ? tr("browser.installed", "Terpasang")
+                               : tr("browser.notInstalled", "Belum dipasang"))
             TextField(tr("settings.extID", "ID Ekstensi Chrome"), text: $extensionID).font(.caption).textSelection(.enabled)
             HStack {
-                Button(tr("settings.install", "Pasang integrasi")) { vm.installNativeHost(extensionID: extensionID) }
-                    .noFocusRing()
-                Button(tr("settings.openFolder", "Buka folder ekstensi")) {
-                    let dir = Bundle.main.bundleURL.deletingLastPathComponent()
-                    NSWorkspace.shared.open(dir)
+                Button(tr("settings.install", "Pasang integrasi")) {
+                    vm.installNativeHost(extensionID: extensionID)
                 }
                 .noFocusRing()
+                .disabled(!QueueManager.isValidExtensionID(extensionID))
+                if let folder = extensionFolderURL {
+                    Button(tr("settings.openFolder", "Buka folder ekstensi")) {
+                        NSWorkspace.shared.open(folder)
+                    }
+                    .noFocusRing()
+                } else {
+                    Button(tr("settings.openFolder", "Buka folder ekstensi")) { }
+                        .disabled(true)
+                        .help(tr("settings.openFolder.missing", "Folder chrome-extension tidak dibundel dalam aplikasi ini."))
+                }
+            }
+            if !vm.installResult.isEmpty {
+                Text(String(format: tr("settings.installedBrowsers", "Terpasang untuk: %@"),
+                            vm.installResult.joined(separator: ", ")))
+                    .font(.caption).foregroundColor(.green)
+            }
+            if let err = vm.installError {
+                Text(err).font(.caption).foregroundColor(.red)
+            }
+            if extensionFolderURL == nil {
+                Text(tr("settings.openFolder.missing", "Folder chrome-extension tidak dibundel dalam aplikasi ini."))
+                    .font(.caption).foregroundColor(.secondary)
             }
             Text(tr("settings.browserHelp", "Pasang ekstensi: chrome://extensions → Developer mode → Load unpacked → pilih folder chrome-extension. Masukkan ID ekstensi ke kolom di atas, lalu klik Pasang integrasi."))
                 .font(.caption).foregroundColor(.secondary)
         }
-        .onAppear { vm.refreshNativeHostStatus() }
+        .onAppear {
+            vm.refreshNativeHostStatus()
+            extensionID = NativeHostInstaller.savedExtensionID
+        }
     }
 
     private var advancedTab: some View {
@@ -284,6 +344,52 @@ struct SettingsView: View {
             Text(tr("settings.sandboxNote", "Sandbox: nonaktif. Hardened Runtime: aktif. Binary pendukung ditandatangani di dalam bundle."))
                 .font(.caption).foregroundColor(.secondary)
         }
+    }
+
+    // MARK: - Validasi angka
+
+    private func clampedInt(_ value: Binding<Int>, _ range: ClosedRange<Int>) -> Binding<Int> {
+        Binding(get: { value.wrappedValue },
+                set: { value.wrappedValue = min(max($0, range.lowerBound), range.upperBound) })
+    }
+
+    private func nonNegativeInt(_ value: Binding<Int>) -> Binding<Int> {
+        clampedInt(value, 0...Int.max)
+    }
+
+    private func nonNegativeDouble(_ value: Binding<Double>) -> Binding<Double> {
+        Binding(get: { value.wrappedValue }, set: { value.wrappedValue = max(0, $0) })
+    }
+
+    /// Port: clamp ke 1…65535, dan tampilkan `err.badTorrentPort` bila user
+    /// mengetik nilai di luar rentang.
+    private var torrentPortBinding: Binding<Int> {
+        Binding(get: { vm.settings.torrentPort }, set: { newValue in
+            if newValue < 1 || newValue > 65535 {
+                portInputError = true
+            } else {
+                portInputError = false
+                vm.settings.torrentPort = newValue
+            }
+        })
+    }
+
+    // MARK: - Folder ekstensi
+
+    /// Cari folder `chrome-extension` yang memang dibundel. Folder ini tidak
+    /// selalu ikut ke dalam .app, jadi jangan mengganti dengan induk /Applications.
+    private var extensionFolderURL: URL? {
+        let fm = FileManager.default
+        var candidates: [URL] = []
+        if let bundled = Bundle.main.url(forResource: "chrome-extension", withExtension: nil) {
+            candidates.append(bundled)
+        }
+        if let resource = Bundle.main.resourceURL {
+            candidates.append(resource.appendingPathComponent("chrome-extension", isDirectory: true))
+        }
+        candidates.append(Bundle.main.bundleURL.deletingLastPathComponent()
+            .appendingPathComponent("chrome-extension", isDirectory: true))
+        return candidates.first { fm.fileExists(atPath: $0.path) }
     }
 
     private func chooseDownloadDir() {

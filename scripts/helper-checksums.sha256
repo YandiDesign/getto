@@ -1,19 +1,48 @@
-# SHA-256 helper binaries yang diunduh scripts/fetch-binaries.sh.
-#Format: <sha256>  <logical-key>  (key dipakai fetch-binaries.sh untuk verifikasi)
-# Versi PIN — naikkan baris ini hanya bareng perubahan URL di fetch-binaries.sh.
+# SHA-256 helper binaries yang dipakai scripts/fetch-binaries.sh & verify-helpers.sh.
+# Format: <sha256>  <logical-key>
+#
+# src/...   = hash artefa HASIL UNDUH (sebelum install/signing). Dipakai ONLY
+#             untuk memvalidasi unduhan. JANGAN dipakai untuk menerima cache.
+# final/... = hash file yang terpasang di Getto/Resources/bin/<arch>/ SETELAH
+#             install_name_tool + `codesign --force -s - --options runtime`.
+#             Dipakai untuk cache acceptance dan verifikasi akhir/CI.
+# Naikkan pin hanya bareng perubahan URL/build di fetch-binaries.sh.
 
-0f192b7ec147ab6288885d6351d9ab67367640029b4377576ef46dd79cf7b202  yt-dlp_macos
-a1d9289404b353619749d5d7108b8ded5c1be0d10d236ac13d2d4fc67f89b65b  ffmpeg-intel.zip
-ca8945e5eef946a246d29c943b21f10db345a2ef050dd7ea1c77f877277dc2fa  ffmpeg-intel/ffmpeg
-2d645bb619ba294ae7a4f7a01aa251d549610bfdcd82c7ec03fc963afcb59d5a  ffmpeg-arm.zip
-f3cc9de031a39020b7285a62667b951949a0377483b7cbf708c7126234fda34f  ffmpeg-arm/ffmpeg
-# Hash salinan SETELAH `codesign --force -s - --options runtime` (nama file `ffmpeg`).
-# Hanya dipakai fetch-binaries.sh untuk mengenali cache yang sudah ditandatangani;
-# verifikasi hasil UNDUH tetap memakai pin sumber di atas. Bila versi codesign
-# berbeda menghasilkan hash lain, script mengunduh ulang lalu menandatangani lagi.
-b70c240e3043c894fe4f1015a3975cbd39a96c1bb92b2a6e2c2603cd5d7a3b25  ffmpeg-intel/ffmpeg-runtime-signed
-70eedd072e1ce1e962ab7a1d84571619723d4feb357ddb7efe0f12ffa41d755c  ffmpeg-arm/ffmpeg-runtime-signed
-1f204230f0743a7a88a2f144ac6c4e8da3ae021da098a5ebfcd8ea426d5584dc  aria2-osx-64/aria2c
-48fcb13e87e87821c4757d4f7024d2bd8c40b4ca81171e38292ae509c0dda41b  aria2-osx-64/libaria2.0.dylib
-811be9c461a922075863865917752e3cb5fa255bc078603fe978af60909cdeeb  aria2-osx-arm64/aria2c
-6b998e93f0561284cca9051dbdc81d7ea94d5b964d39dd59b6aaa069a93fc3e6  aria2-osx-arm64/libaria2.0.dylib
+# ---------- PIN SUMBER (verifikasi unduhan) ----------
+0f192b7ec147ab6288885d6351d9ab67367640029b4377576ef46dd79cf7b202  src/yt-dlp_macos
+a1d9289404b353619749d5d7108b8ded5c1be0d10d236ac13d2d4fc67f89b65b  src/ffmpeg-intel.zip
+ca8945e5eef946a246d29c943b21f10db345a2ef050dd7ea1c77f877277dc2fa  src/ffmpeg-intel/ffmpeg
+2d645bb619ba294ae7a4f7a01aa251d549610bfdcd82c7ec03fc963afcb59d5a  src/ffmpeg-arm.zip
+f3cc9de031a39020b7285a62667b951949a0377483b7cbf708c7126234fda34f  src/ffmpeg-arm/ffmpeg
+1f204230f0743a7a88a2f144ac6c4e8da3ae021da098a5ebfcd8ea426d5584dc  src/aria2-osx-64/aria2c
+48fcb13e87e87821c4757d4f7024d2bd8c40b4ca81171e38292ae509c0dda41b  src/aria2-osx-64/libaria2.0.dylib
+811be9c461a922075863865917752e3cb5fa255bc078603fe978af60909cdeeb  src/aria2-osx-arm64/aria2c
+6b998e93f0561284cca9051dbdc81d7ea94d5b964d39dd59b6aaa069a93fc3e6  src/aria2-osx-arm64/libaria2.0.dylib
+
+# ---------- PIN FINAL (di-disk, setelah codesign ad-hoc + hardened runtime) ----------
+b70c240e3043c894fe4f1015a3975cbd39a96c1bb92b2a6e2c2603cd5d7a3b25  final/x86_64/ffmpeg
+a7bbda7eb472f24fd3c92517ec767183a3e5850609a01a25cfd2a4fdc76e2b0d  final/x86_64/yt-dlp
+8cc66fd888a01a9cfcc6461bc8add098b4250cab5aac2ebd03647b54cacb1f81  final/x86_64/aria2c
+83e990036054864360c8804743b59f2439143050d7b490487c8a17f7b4486b63  final/x86_64/libaria2.0.dylib
+a59560e92432ecbb578588b63a03440eb8804503ba5e3f2f5a4a9c625c3b8fb0  final/x86_64/libc++.1.dylib
+fd46c1abc5f9645e623d57b2ef6ee1cdfb260eccee9ae9ee16dd52c056479362  final/x86_64/libcares.2.dylib
+cb737a75ad6af5ffb2ba57579afed953afdb5e3b9f9119bc1a2138836f253446  final/x86_64/libcrypto.3.dylib
+1b49b399ae2a7de37bdc8ef67f563f8204ed0d0fb93663c057a7f8913e99905a  final/x86_64/libgmp.10.dylib
+4a7d3f22567c537257ba5de843209e802bb59b53ee7e846a75c070c9952c5a08  final/x86_64/libsqlite3.dylib
+50add4658192b88d69d28fb059eea8f3bc83ad63b3665a2f6e67f89cdad20b1a  final/x86_64/libssh2.1.dylib
+2e30ea6b5a417ba368fd153daf450b7808bc089e8716380946eb7afa1b438bf4  final/x86_64/libssl.3.dylib
+69bb2febd8527603471e83ac7ee873bb622107dcb51d3c5148f19c95e0415d1f  final/x86_64/libxml2.16.dylib
+f3cb7866cdccefc50b61492c65bef51907e1e6754906d9d72e2a59906d56e040  final/x86_64/libz.1.dylib
+70eedd072e1ce1e962ab7a1d84571619723d4feb357ddb7efe0f12ffa41d755c  final/arm64/ffmpeg
+a7bbda7eb472f24fd3c92517ec767183a3e5850609a01a25cfd2a4fdc76e2b0d  final/arm64/yt-dlp
+4f386c59aa8e38c7437e4ad1746bd45275ede4d324fd13a3b78b0f87ad7a28eb  final/arm64/aria2c
+0f971b6f333e8850b5046aaf077ddeb10ec98f196e9ba4a141278bea27805883  final/arm64/libaria2.0.dylib
+ba2314ffd7d7fd92459ae334fa4eb5bac5849584bbe58e64d42dccfbbf0f4635  final/arm64/libc++.1.dylib
+6495e93a10bc0c314dd61c0750f867fe78d10254b4e87815588b1a97e93d71a6  final/arm64/libcares.2.dylib
+9bb40d2ae068e1a6be3026b9c9354deee3e6c3351cbdcfc97d7461007efbcacd  final/arm64/libcrypto.3.dylib
+79a62d6c4769c9b364e845f39f402824f4424bb2c05d2013c79b606fb86414e3  final/arm64/libgmp.10.dylib
+823f81bc82e791c0058c0ea24da655b1ae06213e5106ac4d6283b3d5f1972469  final/arm64/libsqlite3.dylib
+388d5e1ea05f16807689317be8e4f887ea25dab59263942f25fe5809ee4dcef4  final/arm64/libssh2.1.dylib
+d8eea20bc720a811a4521379cfc5184f11ec17c0f1829c225f47ef11d585aed4  final/arm64/libssl.3.dylib
+f2b6fd6d78163f21ae7dd934d9c590676dab8e1095651fe251a14e075d1547c5  final/arm64/libxml2.16.dylib
+8ba6c4c7664073445f9ec07384b71a10f9830413d36a152172ad7427c99a5348  final/arm64/libz.1.dylib

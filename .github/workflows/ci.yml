@@ -1,13 +1,24 @@
 name: CI
 
-# Push & PR saja. Tidak ada upload artefak/rahasia: workflow ini hanya membangun
-# dan menguji. Token GITHUB_TOKEN dibatasi read-only.
+# Push & PR saja. Tidak ada rahasia: workflow hanya membangun dan menguji.
+# Token GITHUB_TOKEN dibatasi read-only.
 on:
   push:
   pull_request:
 
+# Batalkan run lama pada ref yang sama supaya runner tidak terpakai dua kali.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
+
+# Probe Xcode yang dulu dicoba satu per satu dihapus: DEVELOPER_DIR eksplisit
+# dan `xcodebuild -version` diassert di setiap job.
+env:
+  DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+  MIN_SWIFT_TESTS: '44'
 
 jobs:
   build-and-test:
@@ -15,27 +26,35 @@ jobs:
     runs-on: macos-latest
 
     steps:
+      # Versi dipin ke commit SHA (komentar = tag asal).
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      # Pilot Xcode 15 bila tersedia, fallback 14.3 / Xcode bawaan runner.
-      - name: Pilih Xcode
+      - name: Assert Xcode
         run: |
-          for app in /Applications/Xcode_15.2.app /Applications/Xcode_15.app \
-                     /Applications/Xcode_14.3.app /Applications/Xcode.app; do
-            if [ -d "$app/Contents/Developer" ]; then
-              sudo xcode-select -s "$app/Contents/Developer"
-              xcodebuild -version
-              exit 0
-            fi
-          done
-          echo "::error::Xcode tidak ditemukan di runner"
-          exit 1
+          test -x "$DEVELOPER_DIR/usr/bin/xcodebuild" || {
+            echo "::error::xcodebuild tidak ditemukan di $DEVELOPER_DIR"; exit 1; }
+          xcodebuild -version
+          xcodebuild -version | grep -q '^Xcode ' || {
+            echo "::error::xcodebuild -version tidak menghasilkan versi"; exit 1; }
 
-      # aria2c di-pin dari conda-forge dan tidak disimpan di repo:
-      # scripts/fetch-binaries.sh membutuhkan conda di PATH.
+      - name: Cache helper binaries
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: Getto/Resources/bin
+          key: ${{ runner.os }}-helpers-${{ hashFiles('scripts/helper-checksums.sha256') }}
+
+      - name: Cache DerivedData
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: build/DerivedData-CI
+          key: ${{ runner.os }}-deriveddata-${{ hashFiles('Getto.xcodeproj/project.pbxproj', 'Getto/**/*.swift', 'GettoTests/**/*.swift') }}
+          restore-keys: ${{ runner.os }}-deriveddata-
+
+      # aria2c di-pin dari conda-forge dan tidak disimpan sebagai sumber:
+      # scripts/fetch-binaries.sh membutuhkan conda di PATH bila cache miss.
       - name: Siapkan Conda (untuk aria2c)
-        uses: conda-incubator/setup-miniconda@v3
+        uses: conda-incubator/setup-miniconda@fc2d68f6413eb2d87b895e92f8584b5b94a10167 # v3
         with:
           miniforge-version: latest
           auto-update-conda: true
@@ -43,14 +62,68 @@ jobs:
       - name: Unduh & verifikasi helper binary
         run: bash scripts/fetch-binaries.sh
 
+      - name: Verifikasi helper (hash + codesign + universal)
+        run: bash scripts/verify-helpers.sh
+
       - name: Unit test Swift (GettoTests)
         run: |
+          rm -rf build/GettoTests.xcresult
           xcodebuild -project Getto.xcodeproj \
             -scheme GettoTests \
             -configuration Debug \
             -derivedDataPath build/DerivedData-CI \
+            -resultBundlePath build/GettoTests.xcresult \
             CODE_SIGNING_ALLOWED=NO \
             test
+
+      - name: Pastikan jumlah test Swift minimal ${{ env.MIN_SWIFT_TESTS }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+
+          bundle = "build/GettoTests.xcresult"
+          minimum = int(os.environ["MIN_SWIFT_TESTS"])
+          xcresult = ["xcrun", "xcresulttool", "get", "--format", "json", "--path", bundle]
+
+          root = json.loads(subprocess.check_output(xcresult))
+          ids = []
+          for action in root.get("actions", {}).get("_values", []):
+              ref = (action.get("actionResult") or {}).get("testsRef") or {}
+              ident = (ref.get("id") or {}).get("_value")
+              if ident:
+                  ids.append(ident)
+
+          count = 0
+          leaf_types = {"ActionTestMetadata", "ActionTestSummary"}
+
+          def walk(node):
+              global count
+              if isinstance(node, dict):
+                  name = (node.get("_type") or {}).get("_name")
+                  if name in leaf_types:
+                      count += 1
+                      return
+                  for value in node.values():
+                      walk(value)
+              elif isinstance(node, list):
+                  for value in node:
+                      walk(value)
+
+          for ident in ids:
+              walk(json.loads(subprocess.check_output(xcresult + ["--id", ident])))
+
+          print(f"Swift test cases: {count} (minimum {minimum})")
+          if count < minimum:
+              sys.exit(f"::error::Hanya {count} test Swift yang tercatat, butuh >= {minimum}")
+          PY
+
+      - name: Upload xcresult
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: xcresult-getto-tests
+          path: build/GettoTests.xcresult
+          if-no-files-found: warn
 
       - name: Build Release (universal)
         run: |
@@ -62,15 +135,81 @@ jobs:
             build
 
       - name: Siapkan Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '20'
 
-      # File test ekstensi masih opsional: jangan gagal bila belum dibuat.
-      - name: Unit test ekstensi (Node)
+      - name: Unit test ekstensi (Node + coverage)
+        run: node --test --experimental-test-coverage chrome-extension/tests/
+
+  verify-and-package:
+    name: Verify helpers & DMG (macOS)
+    runs-on: macos-latest
+    env:
+      # build.sh melakukan codesign ad-hoc sendiri setelah xcodebuild.
+      CODE_SIGNING_ALLOWED: 'NO'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Assert Xcode
         run: |
-          if [ -d chrome-extension/tests ]; then
-            node --test chrome-extension/tests/background.test.js
-          else
-            echo "chrome-extension/tests belum ada — dilewati"
-          fi
+          test -x "$DEVELOPER_DIR/usr/bin/xcodebuild" || {
+            echo "::error::xcodebuild tidak ditemukan di $DEVELOPER_DIR"; exit 1; }
+          xcodebuild -version
+
+      - name: Cache helper binaries
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: Getto/Resources/bin
+          key: ${{ runner.os }}-helpers-${{ hashFiles('scripts/helper-checksums.sha256') }}
+
+      - name: Siapkan Conda (untuk aria2c)
+        uses: conda-incubator/setup-miniconda@fc2d68f6413eb2d87b895e92f8584b5b94a10167 # v3
+        with:
+          miniforge-version: latest
+          auto-update-conda: true
+
+      - name: Unduh helper + verifikasi hash/codesign/universal
+        run: |
+          bash scripts/fetch-binaries.sh
+          bash scripts/verify-helpers.sh
+
+      - name: Build Release + DMG
+        run: |
+          bash scripts/build.sh
+          bash scripts/make-dmg.sh
+
+      - name: Periksa isi DMG & codesign
+        run: |
+          set -euo pipefail
+          MOUNT="$(mktemp -d "${TMPDIR:-/tmp}/getto-ci-dmg.XXXXXX")"
+          cleanup() { hdiutil detach "$MOUNT" -quiet >/dev/null 2>&1 || true; rmdir "$MOUNT" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          hdiutil attach build/Getto.dmg -nobrowse -readonly -mountpoint "$MOUNT" >/dev/null
+
+          APP="$(find "$MOUNT" -maxdepth 1 -type d -name '*.app' -print -quit)"
+          [ -n "$APP" ] || { echo "::error::tidak ada .app di root DMG"; exit 1; }
+          echo "APP=$APP"
+
+          # Isi wajib DMG (GPL +THIRD_PARTY_NOTICES).
+          for required in LICENSE THIRD_PARTY_NOTICES.md Source/Corresponding-Source.txt; do
+            [ -f "$MOUNT/$required" ] || { echo "::error::DMG kehilangan $required"; exit 1; }
+          done
+          [ -d "$MOUNT/licenses" ] || { echo "::error::DMG kehilangan licenses/"; exit 1; }
+
+          # Helper per-arch harus ikut terbundel dan masih valid.
+          for arch in x86_64 arm64; do
+            [ -d "$APP/Contents/Resources/bin/$arch" ] || { echo "::error::bin/$arch tidak ada"; exit 1; }
+            for helper in yt-dlp ffmpeg aria2c libaria2.0.dylib; do
+              f="$APP/Contents/Resources/bin/$arch/$helper"
+              [ -f "$f" ] || { echo "::error::helper hilang: $f"; exit 1; }
+              codesign --verify --strict --deep "$f" || { echo "::error::tanda tangan invalid: $f"; exit 1; }
+            done
+            lipo -archs "$APP/Contents/Resources/bin/$arch/yt-dlp" | grep -qw arm64
+            lipo -archs "$APP/Contents/Resources/bin/$arch/yt-dlp" | grep -qw x86_64
+          done
+
+          codesign --verify --strict --deep "$APP" || { echo "::error::tanda tangan app invalid"; exit 1; }
+          echo "DMG OK: $(basename "$APP") + helper + lisensi"
