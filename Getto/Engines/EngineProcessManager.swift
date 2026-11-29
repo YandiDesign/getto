@@ -1,7 +1,29 @@
 import Foundation
+import Darwin
+
+/// Pastikan sebuah aksi (biasanya `cont.resume`) hanya terjadi satu kali,
+/// walau dipicu dari termination handler, watchdog, dan jalur error sekaligus.
+final class OnceGuard {
+    private let lock = NSLock()
+    private var fired = false
+
+    func fire(_ body: () -> Void) {
+        lock.lock()
+        guard !fired else { lock.unlock(); return }
+        fired = true
+        lock.unlock()
+        body()
+    }
+}
 
 /// Menjalankan & menghentikan binary pendukung (aria2c, yt-dlp, ffmpeg)
 /// lewat Process dengan async/await + streaming output + cleanup saat keluar.
+/// `Process` bukan Sendable; bungkus ini hanya dipakai watchdog `asyncAfter`.
+private final class ProcessBox: @unchecked Sendable {
+    let process: Process
+    init(_ process: Process) { self.process = process }
+}
+
 final class EngineProcessManager {
     static let shared = EngineProcessManager()
     private var running: [Process] = []
@@ -16,6 +38,38 @@ final class EngineProcessManager {
     #else
     private let helperArchDir = "x86_64"
     #endif
+
+    /// Buffer byte per pipe. Pemisahan dilakukan pada byte 0x0A sehingga
+    /// karakter UTF-8 multibyte yang terbelah antar `availableData` tidak
+    /// pernah di-decode terpisah. Baris unfinished disimpan sampai newline
+    /// berikutnya (atau di-flush saat proses berakhir).
+    private final class LineBuffer {
+        private let lock = NSLock()
+        private var pending = Data()
+
+        func append(_ chunk: Data, emit: (String) -> Void) {
+            guard !chunk.isEmpty else { return }
+            lock.lock()
+            pending.append(chunk)
+            var lines: [String] = []
+            while let nl = pending.firstIndex(of: 0x0A) {
+                var line = Data(pending[..<nl])
+                pending = Data(pending[pending.index(after: nl)...])
+                if line.last == 0x0D { line.removeLast() }
+                if let s = String(data: line, encoding: .utf8), !s.isEmpty { lines.append(s) }
+            }
+            lock.unlock()
+            for line in lines { emit(line) }
+        }
+
+        func finish(_ emit: (String) -> Void) {
+            lock.lock()
+            let rest = pending
+            pending = Data()
+            lock.unlock()
+            if !rest.isEmpty, let s = String(data: rest, encoding: .utf8), !s.isEmpty { emit(s) }
+        }
+    }
 
     /// Path binary di dalam bundle: Contents/MacOS/bin/<arch>/<name> atau
     /// Resources/bin/<arch>/<name>.
@@ -39,6 +93,16 @@ final class EngineProcessManager {
         return nil
     }
 
+    private func register(_ p: Process) {
+        lock.lock(); running.append(p); lock.unlock()
+    }
+
+    private func unregister(_ p: Process) {
+        lock.lock()
+        if let i = running.firstIndex(where: { $0 === p }) { running.remove(at: i) }
+        lock.unlock()
+    }
+
     @discardableResult
     func launch(executable: URL, arguments: [String], onLine: ((String) -> Void)? = nil) throws -> Process {
         let p = Process()
@@ -47,18 +111,44 @@ final class EngineProcessManager {
         let pipe = Pipe()
         p.standardOutput = pipe
         p.standardError = pipe
+        let lineBuffer = LineBuffer()
         if let onLine = onLine {
             pipe.fileHandleForReading.readabilityHandler = { handle in
-                let data = handle.availableData
-                guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
-                for line in text.components(separatedBy: .newlines) where !line.isEmpty {
-                    onLine(line)
-                }
+                lineBuffer.append(handle.availableData, emit: onLine)
+            }
+        } else {
+            // Tetap kuras pipe walau tidak ada listener, agar tidak deadlock.
+            pipe.fileHandleForReading.readabilityHandler = { handle in
+                _ = handle.availableData
             }
         }
-        try p.run()
-        lock.lock(); running.append(p); lock.unlock()
+        // Cleanup internal: handler ini sengaja dipasang di sini. Pemanggil
+        // yang perlu handler sendiri harus memakai `addTerminationHandler`,
+        // bukan menimpa properti `terminationHandler`.
+        p.terminationHandler = { [weak self] proc in
+            pipe.fileHandleForReading.readabilityHandler = nil
+            let tail = pipe.fileHandleForReading.readDataToEndOfFile()
+            lineBuffer.append(tail) { line in onLine?(line) }
+            lineBuffer.finish { line in onLine?(line) }
+            self?.unregister(proc)
+        }
+        register(p)
+        do {
+            try p.run()
+        } catch {
+            unregister(p)
+            throw error
+        }
         return p
+    }
+
+    /// Tambah handler terminasi tanpa menghapus cleanup internal `launch`.
+    func addTerminationHandler(to process: Process, _ handler: @escaping (Process) -> Void) {
+        let previous = process.terminationHandler
+        process.terminationHandler = { proc in
+            previous?(proc)
+            handler(proc)
+        }
     }
 
     func terminateAll() {
@@ -69,6 +159,7 @@ final class EngineProcessManager {
     /// Jalankan sekali & tunggu selesai, kembalikan output + exit code.
     func runOnce(executable: URL, arguments: [String], timeout: TimeInterval = 120) async throws -> (output: String, exitCode: Int32) {
         try await withCheckedThrowingContinuation { cont in
+            let once = OnceGuard()
             do {
                 let p = Process()
                 p.executableURL = executable
@@ -80,22 +171,43 @@ final class EngineProcessManager {
                 // tidak deadlock memenuhi buffer pipe 64KB.
                 final class OutputBox { var data = Data() }
                 let box = OutputBox()
+                let boxLock = NSLock()
                 pipe.fileHandleForReading.readabilityHandler = { handle in
                     let chunk = handle.availableData
-                    if !chunk.isEmpty { box.data.append(chunk) }
+                    guard !chunk.isEmpty else { return }
+                    boxLock.lock(); box.data.append(chunk); boxLock.unlock()
                 }
                 p.terminationHandler = { proc in
                     pipe.fileHandleForReading.readabilityHandler = nil
+                    boxLock.lock()
                     box.data.append(pipe.fileHandleForReading.readDataToEndOfFile())
                     let out = String(data: box.data, encoding: .utf8) ?? ""
-                    cont.resume(returning: (out, proc.terminationStatus))
+                    box.data.removeAll(keepingCapacity: false)
+                    boxLock.unlock()
+                    self.unregister(proc)
+                    once.fire { cont.resume(returning: (out, proc.terminationStatus)) }
                 }
-                try p.run()
+                register(p)
+                do {
+                    try p.run()
+                } catch {
+                    unregister(p)
+                    throw error
+                }
+                let pbox = ProcessBox(p)
                 DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-                    if p.isRunning { p.terminate() }
+                    let proc = pbox.process
+                    guard proc.isRunning else { return }
+                    proc.terminate()
+                    // Beri waktu keluar bersih, lalu paksa kill via C API
+                    // (Process.kill() tidak tersedia di macOS SDK 13.3).
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 2.0) {
+                        let proc = pbox.process
+                        if proc.isRunning { _ = kill(proc.processIdentifier, SIGKILL) }
+                    }
                 }
             } catch {
-                cont.resume(throwing: error)
+                once.fire { cont.resume(throwing: error) }
             }
         }
     }

@@ -1,9 +1,14 @@
-// Service worker: context menu, takeover downloads, Native Messaging + fallback URL scheme.
+// Service worker: context menu, takeover downloads Native Messaging + HTTP token + fallback URL scheme.
 const HOST = "com.getto.host";
 const TAKEOVER_EXTS = ["zip", "dmg", "pkg", "iso", "mp4", "mkv", "webm"];
 const TAKEOVER_MIN_BYTES = 50 * 1024 * 1024;
 const LOG_KEY = "getto.log";
 const LOG_MAX = 120;
+const TOKEN_KEY = "getto.token";
+const PROFILE_KEY = "getto.profile";
+const STATUS_KEY = "getto.status";
+const PENDING_KEY = "getto.pending";
+const LOCAL_HTTP = "http://127.0.0.1:17842";
 
 // ---------- log ringkas (untuk diagnosis, bisa disalin dari popup) ----------
 async function logEvent(type, detail) {
@@ -17,9 +22,9 @@ async function logEvent(type, detail) {
   } catch {}
 }
 
-// ---------- kirim native messaging yang aman di konteks apa pun ----------
-// (di content script / worker tertentu API bisa tidak ada → jangan TypeError,
-// kembalikan error terstruktur agar fallback berjalan rapi)
+// ---------- Native Messaging ----------
+// MV3 service worker: API bisa tidak ada → kembalikan error terstruktur,
+// jangan sampai fallback scheme gagal karena TypeError.
 function nativeSend(message) {
   try {
     if (chrome.runtime && typeof chrome.runtime.sendNativeMessage === "function") {
@@ -31,48 +36,170 @@ function nativeSend(message) {
   return Promise.reject(new Error("native messaging tidak tersedia di konteks ini"));
 }
 
-// ---------- jalur HTTP lokal (tanpa dialog, tanpa manifest) ----------
-// App mendengarkan di 127.0.0.1:17842 bila sedang berjalan.
-const LOCAL_HTTP = "http://127.0.0.1:17842";
+// `hello` mengembalikan { ok:true, token, version } dari native host.
+// Token disimpan di storage.local dipakai HTTP POST /add (header X-Getto-Token).
+async function refreshToken() {
+  const resp = await nativeSend({ action: "hello" });
+  if (!resp || resp.ok === false) throw new Error(resp?.message || "native hello gagal");
+  const token = typeof resp.token === "string" ? resp.token.trim() : "";
+  const version = String(resp.version || "");
+  const status = {
+    ok: !!token,
+    version,
+    transport: token ? "native + HTTP" : "scheme",
+    error: token ? "" : "native host tidak memberikan token — kirim via getto:// tanpa cookie"
+  };
+  await chrome.storage.local.set({ [TOKEN_KEY]: token, [STATUS_KEY]: status }).catch(() => {});
+  return { token, version };
+}
 
-async function httpSend(path, payload) {
+async function getToken() {
+  const cfg = await chrome.storage.local.get({ [TOKEN_KEY]: "" }).catch(() => ({}));
+  return cfg[TOKEN_KEY] || "";
+}
+
+async function setStatus(status) {
+  await chrome.storage.local.set({ [STATUS_KEY]: status }).catch(() => {});
+  return status;
+}
+
+// ---------- jalur HTTP lokal (butuh token dari native hello) ----------
+async function httpSend(path, payload, token) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 8000);
+  const headers = { "Content-Type": "application/json" };
+  if (token) headers["X-Getto-Token"] = token;
   try {
     const res = await fetch(LOCAL_HTTP + path, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify(payload || {}),
       signal: ctrl.signal
     });
-    if (!res.ok) throw new Error("http " + res.status);
+    if (!res.ok) {
+      const err = new Error("http " + res.status);
+      err.status = res.status;
+      throw err;
+    }
     return await res.json();
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function httpPing() {
+async function httpPing(token) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 4000);
+  const headers = token ? { "X-Getto-Token": token } : {};
   try {
-    const res = await fetch(LOCAL_HTTP + "/ping", { signal: ctrl.signal });
-    if (!res.ok) throw new Error("http " + res.status);
+    const res = await fetch(LOCAL_HTTP + "/ping", { headers, signal: ctrl.signal });
+    if (!res.ok) {
+      const err = new Error("http " + res.status);
+      err.status = res.status;
+      throw err;
+    }
     return await res.json();
   } finally {
     clearTimeout(timer);
   }
 }
 
-chrome.runtime.onInstalled.addListener(() => {
+async function checkConnection() {
+  let version = "";
+  let helloOk = false;
+  try {
+    const h = await refreshToken();
+    version = h.version;
+    helloOk = true;
+  } catch (e) {
+    logEvent("hello-error", String((e && e.message) || e));
+  }
+  const token = await getToken();
+  if (!token) {
+    // Host lama mungkin hanya punya `ping`: tetap laporkan versinya, tapi
+    // status koneksi TIDAK ok karena tanpa token HTTP tidak bisa dipakai.
+    try {
+      const p = await nativeSend({ action: "ping" });
+      if (p && p.ok !== false) version = version || String(p.version || "");
+    } catch {}
+    return setStatus({
+      ok: false,
+      version,
+      transport: "scheme",
+      error: helloOk
+        ? "host tidak memberikan token — kirim via getto:// (tanpa cookie/UA)"
+        : "native host tidak merespon — kirim via getto:// (tanpa cookie/UA)"
+    });
+  }
+  try {
+    const p = await httpPing(token);
+    return setStatus({
+      ok: true,
+      version: version || String(p?.version || ""),
+      transport: "native + HTTP",
+      error: ""
+    });
+  } catch (e) {
+    const err = String((e && e.message) || e);
+    logEvent("http-error", "ping: " + err);
+    return setStatus({ ok: false, version, transport: "native + HTTP", error: "HTTP tidak merespon: " + err });
+  }
+}
+
+// ---------- menu ----------
+function createMenus() {
   chrome.contextMenus.create({ id: "getto-link", title: "Download dengan Getto", contexts: ["link"] });
   chrome.contextMenus.create({ id: "getto-page", title: "Kirim halaman ini ke Getto", contexts: ["page", "video"] });
+}
+
+chrome.runtime.onInstalled.addListener((details) => {
+  // `update` bisa mengganti judul/id menu; hapus dulu agar tidak dobel.
+  if (details.reason === "update") {
+    chrome.contextMenus.removeAll(() => createMenus());
+  } else {
+    createMenus();
+  }
 });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const url = info.linkUrl || info.pageUrl;
   if (url) await sendToGetto(url, tab);
 });
+
+// ---------- profil browser ----------
+// MV3 worker tidak bisa diandalkan untuk `navigator.userAgentData`: popup dan
+// content script mengirim profil (termasuk Sec-CH-UA) lewat pesan, lalu
+// disimpan di storage.local. Hanya header yang benar-benar ada yang dikirim.
+async function saveProfile(profile) {
+  if (!profile || typeof profile !== "object") return 0;
+  const clean = {
+    userAgent: String(profile.userAgent || "").slice(0, 500),
+    accept: String(profile.accept || " ").slice(0, 200),
+    acceptLanguage: String(profile.acceptLanguage || "").slice(0, 200),
+    hints: {}
+  };
+  for (const [k, v] of Object.entries(profile.hints || {})) {
+    if (/^Sec-CH-UA/i.test(k) && typeof v === "string" && v) clean.hints[k] = v.slice(0, 500);
+  }
+  await chrome.storage.local.set({ [PROFILE_KEY]: clean }).catch(() => {});
+  return Object.keys(clean.hints).length;
+}
+
+async function browserProfile(passed) {
+  const cfg = await chrome.storage.local.get({ [PROFILE_KEY]: {} }).catch(() => ({}));
+  const cached = cfg[PROFILE_KEY] || {};
+  const nav = (typeof navigator !== "undefined") ? navigator : {};
+  const ua = (passed?.userAgent) || cached.userAgent || nav.userAgent || "";
+  const langs = (passed?.acceptLanguage) || cached.acceptLanguage ||
+    ((nav.languages && nav.languages.length ? nav.languages : [nav.language || "en"]).slice(0, 3).join(","));
+  const accept = (passed?.accept) || cached.accept || "*/*";
+  const rawHints = (passed?.hints && Object.keys(passed.hints).length) ? passed.hints : (cached.hints || {});
+  const hints = {};
+  for (const [k, v] of Object.entries(rawHints)) {
+    if (/^Sec-CH-UA/i.test(k) && typeof v === "string" && v) hints[k] = v;
+  }
+  return { userAgent: ua, accept, acceptLanguage: langs, hints };
+}
 
 async function getCookies(url) {
   try {
@@ -81,129 +208,212 @@ async function getCookies(url) {
   } catch { return ""; }
 }
 
-// ---------- profil browser nyata (WAJIB menyertai cookie) ----------
-// Cookie sesi situs (terutama `cf_clearance` Cloudflare) hanya sah bila
-// request berikutnya memakai User-Agent + client hint yang SAMA dengan browser
-// yang menerbitkannya. Kalau aria2 memakai UA generik, situs membalas
-// "access denied" walau cookie sudah benar. Jadi kirim UA asli.
-async function browserProfile() {
-  const nav = (typeof navigator !== "undefined") ? navigator : {};
-  const ua = nav.userAgent || "";
-  const langs = (nav.languages && nav.languages.length ? nav.languages : [nav.language || "en"])
-    .slice(0, 3).join(",");
-  const hints = {};
-  const uad = nav.userAgentData;
-  if (uad && uad.brands && uad.brands.length) {
-    hints["Sec-CH-UA"] = uad.brands
-      .map((b) => `"${b.brand}";v="${b.version}"`).join(", ");
-    hints["Sec-CH-UA-Mobile"] = uad.mobile ? "?1" : "?0";
-    if (uad.platform) hints["Sec-CH-UA-Platform"] = `"${uad.platform}"`;
-  }
-  return {
-    userAgent: ua,
-    accept: "*/*",
-    acceptLanguage: langs,
-    hints: hints
-  };
-}
-
-async function sendToGetto(url, tab) {
+async function sendToGetto(url, tab, passedProfile) {
   const enabled = await chrome.storage.sync.get({ gettoEnabled: true })
     .then((c) => c.gettoEnabled !== false).catch(() => true);
   if (!enabled) return { ok: false, message: "Getto nonaktif" };
   const [cookies, profile] = await Promise.all([
     getCookies(url).catch(() => ""),
-    browserProfile().catch(() => ({}))
+    browserProfile(passedProfile).catch(() => ({ hints: {} }))
   ]);
+  const hintsCount = Object.keys(profile.hints || {}).length;
   const payload = { action: "add", url, cookies, referer: tab?.url || "", profile };
-  const idInfo = cookies ? " [+cookies+ua]" : " [+ua]";
-  // 1) Native messaging (bisa membangunkan app yang tutup).
-  try {
-    const resp = await nativeSend(payload);
-    if (!resp || resp.ok === false) throw new Error(resp?.message || "native host gagal");
-    logEvent("native-ok", url + idInfo);
-    return { ...resp, transport: "native", cookiesSent: !!cookies };
-  } catch (e) {
-    logEvent("native-error", String((e && e.message) || e));
+  const idInfo = (cookies ? " [+cookies]" : "") + (hintsCount ? " [+" + hintsCount + " hints]" : "");
+
+  // 1) hello native → token → HTTP POST /add dengan X-Getto-Token.
+  let token = await getToken();
+  let resp = null;
+  if (token) {
+    try {
+      resp = await httpSend("/add", payload, token);
+    } catch (e) {
+      if (e.status === 401 || e.status === 403) {
+        logEvent("token-invalid", "HTTP " + e.status + " — hello ulang");
+        await chrome.storage.local.remove(TOKEN_KEY).catch(() => {});
+        try {
+          const fresh = await refreshToken();
+          if (fresh.token) {
+            token = fresh.token;
+            resp = await httpSend("/add", payload, token);
+          }
+        } catch (e2) {
+          logEvent("http-error", String((e2 && e2.message) || e2));
+        }
+      } else {
+        logEvent("http-error", String((e && e.message) || e));
+      }
+    }
+    if (resp && resp.ok !== false) {
+      logEvent("http-ok", url + idInfo);
+      return { ...resp, transport: "http", cookiesSent: !!cookies, hintsSent: hintsCount };
+    }
+    if (resp) logEvent("http-error", resp.message || "http gagal");
+  } else {
+    // Tanpa token: jangan kirim HTTP (tidak ada auth), jangan klaim native terkirim.
+    logEvent("token-missing", "hello tidak menghasilkan token — lewati HTTP");
   }
-  // 2) HTTP lokal (tanpa dialog, tanpa manifest — app harus berjalan).
-  try {
-    const resp = await httpSend("/add", payload);
-    if (!resp || resp.ok === false) throw new Error(resp?.message || "http gagal");
-    logEvent("http-ok", url + idInfo);
-    return { ...resp, transport: "http", cookiesSent: !!cookies };
-  } catch (e) {
-    logEvent("http-error", String((e && e.message) || e));
-  }
-  // 3) Cadangan terakhir: URL scheme (selalu memicu dialog "open with" —
-  // itu keamanan browser, tidak bisa dimatikan dari kode).
+
+  // 2) Cadangan terakhir: URL scheme SAJA (cookie/UA/client hint sengaja tidak ikut).
+  //    Selalu memicu dialog "open with" — itu keamanan browser, tidak bisa dimatikan.
   await chrome.tabs.create({ url: "getto://add?url=" + encodeURIComponent(url) });
-  logEvent("fallback-used", url);
-  return { ok: true, fallback: true, transport: "scheme" };
+  logEvent("fallback-used", url + " (cookies/UA/hints tidak dikirim)");
+  return {
+    ok: true,
+    fallback: true,
+    transport: "scheme",
+    cookiesSent: false,
+    hintsSent: 0,
+    warning: "Terkirim via getto:// — cookie, User-Agent, dan client hint TIDAK ikut."
+  };
 }
 
-// Alihkan unduhan Chrome besar / ekstensi tertentu ke Getto.
-chrome.downloads.onCreated.addListener(async (item) => {
-  const cfg = await chrome.storage.sync.get({ takeover: true, gettoEnabled: true, minBytes: TAKEOVER_MIN_BYTES });
-  if (cfg.gettoEnabled === false) return; // Getto dimatikan: biarkan Chrome download manual
-  if (!cfg.takeover || !item.url || item.url.startsWith("blob:")) return;
-  const ext = (item.filename?.split(".").pop() || "").toLowerCase();
-  const big = (item.fileSize || 0) >= (cfg.minBytes || TAKEOVER_MIN_BYTES);
-  if (TAKEOVER_EXTS.includes(ext) || big) {
-    logEvent("takeover", (item.filename || "") + " <- " + item.url);
+// ---------- takeover unduhan ----------
+function hostOf(url) {
+  try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return ""; }
+}
+
+async function takeoverDecision(url) {
+  const cfg = await chrome.storage.sync.get({ siteRules: {}, askBeforeTakeover: false })
+    .then((c) => c).catch(() => ({ siteRules: {}, askBeforeTakeover: false }));
+  const host = hostOf(url);
+  const rule = (cfg.siteRules || {})[host];
+  if (rule === "deny") return "deny";
+  if (rule === "allow") return "allow";
+  return cfg.askBeforeTakeover ? "ask" : "allow";
+}
+
+// Hanya hapus unduhan Chrome SETELAH Getto memberi ack positif (bukan fallback).
+async function handoffTakeover(item, tab) {
+  const result = await sendToGetto(item.url, tab);
+  if (result && result.ok && !result.fallback) {
     try {
       await chrome.downloads.cancel(item.id);
       await chrome.downloads.erase({ id: item.id });
-    } catch {}
-    const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
-    await sendToGetto(item.url, tabs[0]);
+      logEvent("takeover-ok", (item.filename || item.url) + " via " + (result.transport || "?"));
+    } catch (e) {
+      logEvent("takeover-cleanup-error", String((e && e.message) || e));
+    }
+  } else {
+    logEvent("takeover-failed", (item.filename || item.url) +
+      " — " + ((result && result.warning) || (result?.message || "ack negatif")) + "; unduhan Chrome dipertahankan");
   }
+  return result;
+}
+
+async function askBeforeTakeover(item) {
+  const notificationId = "getto-takeover-" + Date.now() + "-" + item.id;
+  const pending = {
+    notificationId,
+    item: { id: item.id, url: item.url, filename: item.filename || "", fileSize: item.fileSize || 0 }
+  };
+  await chrome.storage.local.set({ [PENDING_KEY]: pending }).catch(() => {});
+  try {
+    await chrome.notifications.create(notificationId, {
+      type: "basic",
+      iconUrl: "icons/icon-128.png",
+      title: "Alihkan unduhan ke Getto?",
+      message: (pending.item.filename || pending.item.url) + " • " + hostOf(item.url),
+      buttons: [{ title: "Kirim ke Getto" }, { title: "Biarkan Chrome" }]
+    });
+    logEvent("takeover-ask", pending.item.filename || pending.item.url);
+  } catch (e) {
+    await chrome.storage.local.remove(PENDING_KEY).catch(() => {});
+    logEvent("takeover-ask-error", String((e && e.message) || e));
+  }
+}
+
+const handledAsks = new Set();
+
+async function resolveAsk(accepted, notificationId) {
+  // onButtonClicked dan onClosed bisa ikut dipicai untuk notifikasi yang sama.
+  if (notificationId && handledAsks.has(notificationId)) return;
+  if (notificationId) handledAsks.add(notificationId);
+  const cfg = await chrome.storage.local.get({ [PENDING_KEY]: null }).catch(() => ({}));
+  const pending = cfg[PENDING_KEY];
+  if (!pending) return;
+  if (notificationId && pending.notificationId !== notificationId) return;
+  await chrome.storage.local.remove(PENDING_KEY).catch(() => {});
+  await chrome.notifications.clear(pending.notificationId).catch(() => {});
+  if (!accepted) {
+    logEvent("takeover-skipped", pending.item.filename || pending.item.url);
+    return;
+  }
+  const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
+  await handoffTakeover(pending.item, tabs[0]);
+}
+
+chrome.notifications.onButtonClicked.addListener((notificationId, index) => {
+  resolveAsk(index === 0, notificationId);
+});
+chrome.notifications.onClicked.addListener((notificationId) => {
+  resolveAsk(true, notificationId);
+});
+chrome.notifications.onClosed.addListener((notificationId) => {
+  resolveAsk(false, notificationId);
 });
 
-// Dipanggil popup.js: kirim tab aktif / URL tertentu + cek status koneksi.
+chrome.downloads.onCreated.addListener(async (item) => {
+  const cfg = await chrome.storage.sync.get({ takeover: true, gettoEnabled: true, minBytes: TAKEOVER_MIN_BYTES })
+    .catch(() => ({ takeover: true, gettoEnabled: true, minBytes: TAKEOVER_MIN_BYTES }));
+  if (cfg.gettoEnabled === false) return;
+  if (!cfg.takeover || !item.url || item.url.startsWith("blob:")) return;
+  const ext = (item.filename?.split(".").pop() || "").toLowerCase();
+  const big = (item.fileSize || 0) >= (cfg.minBytes || TAKEOVER_MIN_BYTES);
+  if (!(TAKEOVER_EXTS.includes(ext) || big)) return;
+
+  const decision = await takeoverDecision(item.url);
+  if (decision === "deny") {
+    logEvent("takeover-denied", hostOf(item.url) + " — aturan situs");
+    return;
+  }
+  if (decision === "ask") {
+    await askBeforeTakeover(item);
+    return;
+  }
+  const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
+  await handoffTakeover(item, tabs[0]);
+});
+
+// Dipanggil popup.js: kirim tab / URL, profil browser, dan status koneksi.
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg?.type === "save-profile") {
+    saveProfile(msg.profile).then((n) => sendResponse({ ok: true, hints: n }));
+    return true;
+  }
   if (msg?.type === "send-tab") {
-    chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(async (tabs) => {
-      const r = await sendToGetto(tabs[0]?.url || "", tabs[0]);
+    saveProfile(msg.profile).then(() => chrome.tabs.query({ active: true, lastFocusedWindow: true })).then(async (tabs) => {
+      const r = await sendToGetto(tabs[0]?.url || "", tabs[0], msg.profile);
       sendResponse(r);
     });
     return true;
   }
   if (msg?.type === "send-url" && msg.url) {
-    chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(async (tabs) => {
-      const r = await sendToGetto(msg.url, tabs[0]);
+    saveProfile(msg.profile).then(() => chrome.tabs.query({ active: true, lastFocusedWindow: true })).then(async (tabs) => {
+      const r = await sendToGetto(msg.url, tabs[0], msg.profile);
       sendResponse(r);
     });
     return true;
   }
   if (msg?.type === "ping-host") {
-    // Coba native dulu, lalu HTTP lokal. Laporkan transport yang berhasil.
-    nativeSend({ action: "ping" }).then(
-      (r) => { logEvent("ping-ok", "native"); sendResponse({ ok: true, transport: "native", r }); },
-      async () => {
-        try {
-          const r = await httpPing();
-          logEvent("ping-ok", "http");
-          sendResponse({ ok: true, transport: "http", r });
-        } catch (e) {
-          const err = String((e && e.message) || e);
-          logEvent("ping-error", err);
-          sendResponse({ ok: false, error: err });
-        }
-      }
-    );
+    checkConnection().then(sendResponse);
     return true;
   }
   if (msg?.type === "open-sheet") {
-    // Buka sheet Tambah tanpa dialog: via HTTP bila app berjalan.
-    httpSend("/open-sheet", {}).then(
-      () => sendResponse({ ok: true, transport: "http" }),
-      async () => {
+    getToken().then(async (token) => {
+      if (!token) {
         await chrome.tabs.create({ url: "getto://add" });
-        logEvent("fallback-used", "open-sheet");
-        sendResponse({ ok: true, fallback: true, transport: "scheme" });
+        logEvent("fallback-used", "open-sheet (tanpa token)");
+        return { ok: true, fallback: true, transport: "scheme", warning: "Tidak ada token — getto:// dibuka tanpa cookie/UA." };
       }
-    );
+      return httpSend("/open-sheet", {}, token).then(
+        () => ({ ok: true, transport: "http" }),
+        async (e) => {
+          logEvent("http-error", "open-sheet: " + String((e && e.message) || e));
+          await chrome.tabs.create({ url: "getto://add" });
+          return { ok: true, fallback: true, transport: "scheme", warning: "HTTP gagal — getto:// dibuka tanpa cookie/UA." };
+        }
+      );
+    }).then(sendResponse);
     return true;
   }
   if (msg?.type === "get-log") {

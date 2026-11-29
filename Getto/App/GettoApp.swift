@@ -33,7 +33,7 @@ struct GettoApp: App {
                 }
             }
             .sheet(isPresented: $showAdd) { AddDownloadSheet(queue: queue) }
-            .onOpenURL { handleURL($0) }
+            .onOpenURL { URLRouter.handle($0) }
             .onDrop(of: [.fileURL, .plainText, .url], isTargeted: nil) { providers in
                 handleDrop(providers: providers)
                 return true
@@ -111,45 +111,20 @@ struct GettoApp: App {
         }
     }
 
-    // MARK: - URL scheme getto://add?url=<encoded>
-
-    private func handleURL(_ url: URL) {
-        guard url.scheme?.lowercased() == "getto" else {
-            // magnet: atau file .torrent dari Finder
-            if url.scheme?.lowercased() == "magnet" {
-                queue.addLinks(url.absoluteString)
-            } else if url.pathExtension.lowercased() == "torrent" {
-                queue.addTorrentFile(url)
-            }
-            return
-        }
-        guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let link = comps.queryItems?.first(where: { $0.name == "url" })?.value,
-              !link.isEmpty else {
-            // getto://add tanpa parameter → buka sheet tambah (clipboard autofill di sana)
-            NotificationCenter.default.post(name: .gettoOpenAddSheet, object: nil)
-            return
-        }
-        queue.addLinks(link, headers: QueueManager.headersFromScheme(comps))
-    }
+    // MARK: - Drag & drop — semua lewat URLRouter (satu jalur parsing)
 
     private func handleDrop(providers: [NSItemProvider]) {
         for p in providers {
-            if p.hasItemConformingToTypeIdentifier("public.file-url") {
+            if p.hasItemConformingToTypeIdentifier("public.file-url") ||
+                p.hasItemConformingToTypeIdentifier("public.url") {
                 _ = p.loadObject(ofClass: URL.self) { url, _ in
                     guard let url = url else { return }
-                    DispatchQueue.main.async {
-                        if url.pathExtension.lowercased() == "torrent" {
-                            queue.addTorrentFile(url)
-                        } else {
-                            queue.addLinks(url.absoluteString)
-                        }
-                    }
+                    URLRouter.handle(url)
                 }
             } else if p.hasItemConformingToTypeIdentifier("public.plain-text") {
                 _ = p.loadObject(ofClass: String.self) { str, _ in
                     guard let str = str else { return }
-                    DispatchQueue.main.async { queue.addLinks(str) }
+                    URLRouter.handle(text: str)
                 }
             }
         }

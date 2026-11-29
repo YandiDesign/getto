@@ -102,6 +102,26 @@
   .setrow { display: flex; align-items: center; gap: 8px; font-size: 12.5px; padding: 4px 2px; }
   .setrow input { accent-color: #0f63e8; width: 15px; height: 15px; }
   .setrow small { display: block; color: #6b7d99; font-size: 11px; }
+  /* ---------- status koneksi ---------- */
+  #statusCard.ok { background: linear-gradient(150deg, #e2f8e9 0%, #d2f0dd 100%); }
+  #statusCard.bad { background: linear-gradient(150deg, #fff0e8 0%, #fde1d4 100%); }
+  #statusCard .tile.ok { background: #d6f3e1; color: #12803c; }
+  #statusCard .tile.bad { background: #fbe0d4; color: #a33420; }
+  /* ---------- aturan situs ---------- */
+  .setblock { display: block; }
+  .setblock > b { display: block; margin: 4px 0 6px; }
+  .rule { display: flex; align-items: center; gap: 6px; font-size: 11.5px; padding: 3px 0; }
+  .rule .host { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rule .tag { border-radius: 8px; padding: 1px 6px; font-size: 10px; background: #e4edf9; color: #42557a; }
+  .rule .tag.deny { background: #f8ded8; color: #a33420; }
+  .rule button { border: none; background: none; color: #6b7d99; cursor: pointer; font-size: 13px; }
+  .ruleadd { display: flex; gap: 5px; margin-top: 6px; }
+  .ruleadd input, .ruleadd select {
+    min-width: 0; font-size: 11.5px; padding: 5px 6px; border-radius: 8px;
+    border: 1px solid #bcd3f2; background: #fff; color: #1c2b4a;
+  }
+  .ruleadd input { flex: 1; }
+  .ruleadd .btn { padding: 5px 9px; font-size: 11.5px; }
   /* ---------- switch ---------- */
   .switch { position: relative; display: inline-block; width: 40px; height: 23px; flex: none; }
   .switch input { opacity: 0; width: 0; height: 0; }
@@ -143,6 +163,13 @@
 
   <div id="toast"></div>
 
+  <div class="card" id="statusCard">
+    <div class="rowhead">
+      <span class="tile" id="statusIcon">○</span>
+      <div class="txt"><b id="statusTitle">Memeriksa koneksi…</b><span id="statusDetail">Menghubungi native host Getto.</span></div>
+    </div>
+  </div>
+
   <div class="card">
     <div class="pasteRow">
       <span class="tile">⏻</span>
@@ -155,6 +182,20 @@
     <div class="setrow">
       <input type="checkbox" id="takeoverChk">
       <label for="takeoverChk">Alihkan unduhan besar ke Getto<small>File ≥ 50 MB atau zip, dmg, pkg, iso, mp4… otomatis dikirim ke Getto.</small></label>
+    </div>
+    <div class="setrow">
+      <input type="checkbox" id="askChk">
+      <label for="askChk">Tanya dulu sebelum alihkan<small>Unduhan tetap di Chrome sampai kamu setuju di notifikasi.</small></label>
+    </div>
+    <div class="setrow setblock">
+      <b>Aturan situs</b>
+      <div id="siteRules"></div>
+      <div class="ruleadd">
+        <input type="text" id="siteHostInput" placeholder="contoh.com" spellcheck="false">
+        <select id="siteActionSel"><option value="allow">Izinkan</option><option value="deny">Jangan alihkan</option></select>
+        <button class="btn btn-outline" id="siteRuleAddBtn">+</button>
+      </div>
+      <small>Izinkan = selalu alihkan; Jangan alihkan = selalu biarkan Chrome (mengalahkan tanya dulu).</small>
     </div>
   </div>
 

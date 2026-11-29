@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Getto — Kirim ke Download Manager",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoVHmDXrp+hHHEMJCiZJLxFbUMRy1bosV3c6AZx2QfVjqJ5O0D3AtAXfXKp5kMvfhLtLZv5XdFXgVzDnGVLWpHIuj+37uZfaNdBSAXu9o8AFJ+2sqx2dZULFzS1Ozr4wIWUXzlaENL1fYRVOT2Xc3VxkniQCjBJIHF/16hvI3Ab6RM67gsbxBg437aGU4lR+i9Ce94ThDRFX0qPJy9Q5BwqJmQHOF6Zw1c1zlURHSfHf4OOEOZyENSTb39dtF0011OloPUFtO/NdpIBTJizpwA9baVC7U4eJP2XQkbk7GTQj58k+inZDmGzl81aM6QhvLl7ipyX2Zpbx6/W45jw/GcwIDAQAB",
   "description": "Kirim link & video langsung ke aplikasi Getto di macOS.",
   "permissions": [
@@ -10,7 +10,7 @@
     "activeTab",
     "cookies",
     "storage",
-    "scripting"
+    "notifications"
   ],
   "host_permissions": [
     "<all_urls>"

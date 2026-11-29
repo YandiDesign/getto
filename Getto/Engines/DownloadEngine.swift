@@ -32,6 +32,10 @@ struct EngineStatus {
     var filePaths: [String] = []
     /// True bila torrent >1 file (aria2 membuat folder, bukan file tunggal).
     var isMultiFileTorrent: Bool = false
+    /// Total bytes terunggah dari aria2 `uploadLength` (dipakai rasio torrent).
+    var uploadLength: Int64 = 0
+    /// Total bytes terunduh dari aria2 `downloadLength`.
+    var downloadLength: Int64 = 0
 }
 
 enum EngineError: LocalizedError {
@@ -134,4 +138,59 @@ func friendlyErrorMessage(_ raw: String) -> String {
     if r.contains("404") { return t("err.404", "File tidak ditemukan (404). Tautan mungkin kedaluwarsa.") }
     if r.contains("403") || r.contains("401") { return t("err.403", "Akses ditolak. Mungkin perlu login/cookie — isi bagian Lanjutan.") }
     return raw
+}
+
+// MARK: - Validasi input untuk binary eksternal
+
+/// Terima hanya URL http/https yang benar-benar bisa di-parse. Menolak string
+/// dengan karakter kontrol/CR-LF dan nilai yang diawali opsi (`--...`) karena
+/// tidak akan memiliki scheme yang sah. Dipakai sebelum meletakkan URL sebagai
+/// token argv terakhir (setelah `--`).
+func validatedHTTPURLString(_ raw: String) throws -> String {
+    let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !t.isEmpty,
+          !t.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }),
+          let comps = URLComponents(string: t),
+          let scheme = comps.scheme?.lowercased(),
+          scheme == "http" || scheme == "https",
+          comps.host != nil,
+          comps.url != nil else { throw EngineError.invalidURL }
+    return t
+}
+
+/// Kunci header harus RFC 7230 token (tidak boleh spasi, `:`, CR/LF, dsb).
+func isValidHTTPHeaderKey(_ key: String) -> Bool {
+    guard !key.isEmpty else { return false }
+    return key.unicodeScalars.allSatisfy { c in
+        let v = c.value
+        if (v >= 48 && v <= 57) || (v >= 65 && v <= 90) || (v >= 97 && v <= 122) { return true }
+        switch c {
+        case "!", "#", "$", "%", "&", "'", "*", "+", "-", ".", "^", "_", "`", "|", "~": return true
+        default: return false
+        }
+    }
+}
+
+/// Baris `--add-headers` untuk yt-dlp. Header dengan CR/LF atau kunci bukan
+/// token dibuang — tidak pernah diteruskan ke binary.
+func safeHeaderLines(_ headers: [String: String]) -> [String] {
+    headers.compactMap { key, value in
+        let k = key.trimmingCharacters(in: .whitespaces)
+        // unicodeScalars penting: "\r\n" adalah satu Character di Swift.
+        let clean = sanitizedHeaderValue(value)
+        guard isValidHTTPHeaderKey(k) else { return nil }
+        return "\(k): \(clean)"
+    }
+}
+
+/// Nilai header untuk aria2: buang CR/LF (dan karakter kontrol lain) sehingga
+/// tidak bisa menyisipkan baris header tambahan.
+func sanitizedHeaderValue(_ value: String) -> String {
+    String(String.UnicodeScalarView(value.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F }))
+}
+
+/// Kunci header untuk aria2: token RFC atau buang.
+func sanitizedHeaderKey(_ key: String) -> String? {
+    let k = key.trimmingCharacters(in: .whitespaces)
+    return isValidHTTPHeaderKey(k) ? k : nil
 }

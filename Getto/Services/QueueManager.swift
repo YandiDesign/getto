@@ -38,6 +38,10 @@ final class QueueManager: ObservableObject {
         settings = PersistenceStore.shared.loadSettings()
         slowMode = settings.slowMode
         items = PersistenceStore.shared.loadQueue()
+        // Sinkronisasi sekali saat launch (toggle UI memakai LoginItemManager).
+        if LoginItemManager.isEnabled != settings.launchAtLogin {
+            LoginItemManager.setEnabled(settings.launchAtLogin)
+        }
         // aria2 gid tidak bertahan antar sesi → reset engineId item yang belum selesai
         for i in items.indices where items[i].status != .completed {
             items[i].engineId = nil
@@ -112,6 +116,37 @@ final class QueueManager: ObservableObject {
 
     // MARK: - Tambah unduhan
 
+    /// Header yang BOLEH diterima dari sumber tidak tepercaya (URL scheme /
+    /// ekstensi). Mencegah request/header injection: `Authorization`, `Host`,
+    /// `Content-Length`, dan karakter CR/LF ditolak. Auth dari Pengaturan
+    /// ditambahkan terpisah di `effectiveHeaders(for:)`.
+    static func sanitizedHeaders(_ input: [String: String]) -> [String: String] {
+        let exact: Set<String> = [
+            "user-agent", "accept", "accept-language", "accept-encoding",
+            "referer", "cookie", "origin", "range", "content-type"
+        ]
+        let prefixes = ["sec-ch-ua", "x-"]
+        var out: [String: String] = [:]
+        for (rawKey, rawValue) in input {
+            let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let validKey = !key.isEmpty && key.utf8.allSatisfy { byte in
+                byte >= 0x21 && byte <= 0x7e && byte != 0x3a // token RFC, tanpa ':'
+            }
+            guard validKey, exact.contains(key) || prefixes.contains(where: { key.hasPrefix($0) }) else {
+                Logger.log("header ditolak: \(key)")
+                continue
+            }
+            // Filter per-Character TIDAK cukup: Swift menganggap "\r\n" sebagai
+            // SATU grapheme cluster. Pakai unicodeScalars agar CRLF benar-benar hilang.
+            let value = String(rawValue.unicodeScalars.filter { scalar in
+                scalar.value != 13 && scalar.value != 10 && scalar.value != 0
+            })
+            guard !value.isEmpty else { continue }
+            out[rawKey] = value
+        }
+        return out
+    }
+
     /// Bangun header HTTP dari parameter scheme getto://add
     /// (cookies, referer, dan profil browser asli dari ekstensi).
     static func headersFromScheme(_ comps: URLComponents) -> [String: String] {
@@ -132,16 +167,16 @@ final class QueueManager: ObservableObject {
            let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: String] {
             for (k, v) in dict where !k.isEmpty && !v.isEmpty { headers[k] = v }
         }
-        return headers
+        return sanitizedHeaders(headers)
     }
 
     /// Pecah input multi-baris menjadi item; kembalikan item yang dibuat.
     @discardableResult
     func addLinks(_ rawText: String, headers: [String: String] = [:]) -> [DownloadItem] {
         cancelPendingShutdown()
-        let urls = rawText.components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { ClipboardService.isDownloadableURL($0) }
+        // Terima banyak URL per baris ATAU dipisah spasi.
+        let urls = ClipboardService.extractURLs(from: rawText)
+        let cleanHeaders = QueueManager.sanitizedHeaders(headers)
         var created: [DownloadItem] = []
         for url in urls {
             // Normalisasi Google Drive → link download langsung (hindari
@@ -152,12 +187,23 @@ final class QueueManager: ObservableObject {
                 created.append(existing)
                 continue
             }
+            // "skip": lewati sejak awal, jangan buat item yang menunjuk ke
+            // berkas lama (dulu item tetap dibuat dengan nama identik).
+            if settings.duplicateBehavior == "skip" {
+                let name = DownloadItem.sanitizedFileName(DownloadItem.fileNameFrom(urlString: normalized))
+                let dir = settings.downloadDirectory
+                let candidates = ClipboardService.isVideoURL(normalized)
+                    ? [name, name + ".mp4"] : [name]
+                if candidates.contains(where: {
+                    FileManager.default.fileExists(atPath: (dir as NSString).appendingPathComponent($0))
+                }) { continue }
+            }
             if normalized.lowercased().hasPrefix("magnet:?") {
                 created.append(addMagnet(normalized))
             } else if ClipboardService.isVideoURL(normalized) {
-                created.append(addMediaPlaceholder(url: normalized, headers: headers))
+                created.append(addMediaPlaceholder(url: normalized, headers: cleanHeaders))
             } else {
-                created.append(addHTTP(url: normalized, headers: headers))
+                created.append(addHTTP(url: normalized, headers: cleanHeaders))
             }
         }
         save()
@@ -260,9 +306,9 @@ final class QueueManager: ObservableObject {
                                 destinationPath: (dir as NSString).appendingPathComponent(final), kind: .torrent)
         item.status = .queued
         items.insert(item, at: 0)
-        // Simpan pilihan file sebagai phaseDescription sementara "torrent:<indexes>"
+        // Pilihan file disimpan di field bertipe, bukan di phaseDescription.
         if let idx = selectedIndexes {
-            item.phaseDescription = "select:" + idx.map(String.init).joined(separator: ",")
+            item.selectedTorrentFileIndexes = idx
             if let i = items.firstIndex(where: { $0.id == item.id }) { items[i] = item }
         }
         save()
@@ -391,6 +437,8 @@ final class QueueManager: ObservableObject {
     private var rpcFailCount: [String: Int] = [:]
     /// Item yang sudah diverifikasi Cloudflare (satu kali per item).
     private var cfProbed: Set<UUID> = []
+    /// Cegah poll bertumpukan (timer 0,5 dtk vs request RPC yang lebih lama).
+    private var isPolling = false
 
     func pause(_ item: DownloadItem) {
         guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
@@ -459,6 +507,8 @@ final class QueueManager: ObservableObject {
     ///   hilangkan dari daftar dan biarkan berkasnya.
     func cancel(_ targets: [DownloadItem], deleteFiles: Bool) {
         guard !targets.isEmpty else { return }
+        var gidsToCancel: [String] = []
+        var pathsToDelete: [String] = []
         for target in targets {
             guard let idx = items.firstIndex(where: { $0.id == target.id }) else { continue }
             probeTasks.removeValue(forKey: items[idx].id)
@@ -470,16 +520,24 @@ final class QueueManager: ObservableObject {
                 proc.terminate()
                 mediaProcesses.removeValue(forKey: items[idx].id)
             }
-            if let gid = items[idx].engineId {
-                Task { try? await self.aria2.cancel(engineId: gid) }
-            }
-            if deleteFiles {
-                deleteFromDisk(items[idx].destinationPath)
-            }
+            if let gid = items[idx].engineId { gidsToCancel.append(gid) }
+            if deleteFiles { pathsToDelete.append(items[idx].destinationPath) }
             items.remove(at: idx)
         }
         save()
         launchNextIfNeeded()
+        // Jangan hapus berkasSelagi aria2 masih menulis: tunggu cancel selesai,
+        // baru pindahkan ke Sampah (mencegah file ter-recreate/terpotong).
+        let gids = gidsToCancel
+        let paths = pathsToDelete
+        if !gids.isEmpty || !paths.isEmpty {
+            Task {
+                for gid in gids { try? await self.aria2.cancel(engineId: gid) }
+                if deleteFiles {
+                    for path in paths { self.deleteFromDisk(path) }
+                }
+            }
+        }
     }
 
     /// Pindahkan ke Sampah bila memungkinkan; jatuh ke hapus permanen kalau
@@ -502,6 +560,13 @@ final class QueueManager: ObservableObject {
         cancel(items.filter { $0.status == .completed }, deleteFiles: deleteFiles)
     }
 
+    /// Reset seluruh antrean (bukan hanya yang selesai).
+    func resetAll(deleteFiles: Bool) {
+        cancel(items, deleteFiles: deleteFiles)
+        speedHistory.removeAll()
+        save()
+    }
+
     // MARK: - Scheduler
 
     private func launchNextIfNeeded() {
@@ -511,9 +576,53 @@ final class QueueManager: ObservableObject {
         }
         let maxC = max(1, settings.maxConcurrentDownloads)
         while runningCount < maxC {
-            guard let idx = items.firstIndex(where: { $0.status == .queued }) else { break }
+            // Item terjadwal baru dipilih setelah waktunya tiba.
+            guard let idx = items.firstIndex(where: {
+                $0.status == .queued && ($0.startAt == nil || $0.startAt! <= Date())
+            }) else { break }
             launch(items[idx])
         }
+    }
+
+    /// Jadwalkan mulai unduhan (nil = mulai segera).
+    func schedule(_ item: DownloadItem, at date: Date?) {
+        schedule([item], at: date)
+    }
+
+    func schedule(_ targets: [DownloadItem], at date: Date?) {
+        let ids = Set(targets.map { $0.id })
+        for i in items.indices where ids.contains(items[i].id) { items[i].startAt = date }
+        if date == nil { launchNextIfNeeded() }
+        save()
+    }
+
+    /// Batas kecepatan per item (0 = pakai batas global/reset).
+    func setSpeedLimit(_ item: DownloadItem, kbps: Int) {
+        setSpeedLimit([item], kbps: kbps)
+    }
+
+    func setSpeedLimit(_ targets: [DownloadItem], kbps: Int) {
+        let ids = Set(targets.map { $0.id })
+        var activeGids: [String] = []
+        for i in items.indices where ids.contains(items[i].id) {
+            items[i].speedLimitKBps = max(0, kbps)
+            if let gid = items[i].engineId, !items[i].isMedia { activeGids.append(gid) }
+        }
+        save()
+        let gids = activeGids
+        let limit = max(0, kbps)
+        Task {
+            for gid in gids { try? await self.aria2.setSpeedLimit(engineId: gid, kbps: limit) }
+        }
+    }
+
+    /// Opsi media spesifik untuk item yang baru dibuat (tidak mengubah default).
+    func applyMediaOptions(ids: [UUID], options: MediaOptions) {
+        for id in ids {
+            guard let idx = items.firstIndex(where: { $0.id == id }) else { continue }
+            items[idx].mediaOptions = options
+        }
+        save()
     }
 
     private func launch(_ item: DownloadItem) {
@@ -528,7 +637,7 @@ final class QueueManager: ObservableObject {
                 if item.kind == .torrent {
                     try await launchTorrent(item: item)
                 } else if item.kind == .video || item.kind == .audio {
-                    try await launchMedia(item: item)
+                    try await launchMedia(item: item, gen: gen)
                 } else {
                     try await launchHTTP(item: item)
                 }
@@ -592,7 +701,7 @@ final class QueueManager: ObservableObject {
         // nama/ukuran final agar `out` aria2 tepat (mis. nama asli GDrive).
         if let probe = probeTasks[item.id] {
             let info = await probe.value
-            await MainActor.run {
+            _ = await MainActor.run {
                 self.applyProbeInfo(info, to: item.id, allowRename: true)
                 self.probeTasks.removeValue(forKey: item.id)
             }
@@ -614,14 +723,14 @@ final class QueueManager: ObservableObject {
                 self.save()
             }
         }
+        if fresh.speedLimitKBps > 0 {
+            try? await aria2.setSpeedLimit(engineId: gid, kbps: fresh.speedLimitKBps)
+        }
     }
 
     private func launchTorrent(item: DownloadItem) async throws {
         try await aria2.ensureRunning(settings: settings)
-        var selected: [Int]? = nil
-        if let phase = item.phaseDescription, phase.hasPrefix("select:") {
-            selected = phase.dropFirst(7).split(separator: ",").compactMap { Int($0) }
-        }
+        let selected = item.selectedTorrentFileIndexes
         let gid: String
         if item.urlString.lowercased().hasPrefix("magnet:") {
             gid = try await aria2.addTorrent(source: .magnet(item.urlString),
@@ -632,8 +741,15 @@ final class QueueManager: ObservableObject {
                                             destinationDirectory: (item.destinationPath as NSString).deletingLastPathComponent,
                                             selectedIndexes: selected)
         } else {
-            // URL .torrent jarak jauh: unduh dulu file-nya lalu addTorrent
-            let (tmp, _) = try await URLSession.shared.download(from: URL(string: item.urlString)!)
+            // URL .torrent jarak jauh: unduh dulu file-nya lalu addTorrent.
+            guard let remoteURL = URL(string: item.urlString),
+                  ["http", "https", "ftp"].contains(remoteURL.scheme?.lowercased() ?? "") else {
+                throw EngineError.invalidURL
+            }
+            var request = URLRequest(url: remoteURL)
+            request.timeoutInterval = 20
+            for (k, v) in effectiveHeaders(for: item) { request.setValue(v, forHTTPHeaderField: k) }
+            let (tmp, _) = try await URLSession.shared.download(for: request)
             gid = try await aria2.addTorrent(source: .torrentFile(tmp),
                                             destinationDirectory: (item.destinationPath as NSString).deletingLastPathComponent,
                                             selectedIndexes: selected)
@@ -646,22 +762,30 @@ final class QueueManager: ObservableObject {
         }
     }
 
-    private func launchMedia(item: DownloadItem) async throws {
-        var opts = MediaOptions()
-        opts.quality = settings.defaultQuality
-        opts.container = settings.defaultContainer
-        opts.videoCodec = settings.defaultVideoCodec
-        opts.audioFormat = settings.defaultAudioFormat
-        opts.audioOnly = settings.defaultAudioOnly
-        opts.embedSubtitle = settings.defaultEmbedSubtitle
+    private func launchMedia(item: DownloadItem, gen: Int) async throws {
+        // Opsi per item mengalahkan default global — pilihan di sheet Tambah
+        // tidak lagi mengubah default untuk unduhan berikutnya.
+        var opts = item.mediaOptions ?? MediaOptions()
+        if item.mediaOptions == nil {
+            opts.quality = settings.defaultQuality
+            opts.container = settings.defaultContainer
+            opts.videoCodec = settings.defaultVideoCodec
+            opts.audioFormat = settings.defaultAudioFormat
+            opts.audioOnly = settings.defaultAudioOnly
+            opts.embedSubtitle = settings.defaultEmbedSubtitle
+        }
+        let subtitleLangs = item.mediaOptions?.subtitleLangs ?? settings.defaultSubtitleLangs
         let dir = (item.destinationPath as NSString).deletingLastPathComponent
         defer { mediaProcesses.removeValue(forKey: item.id) }
         let file = try await MediaEngine.shared.download(
             urlString: item.urlString, options: opts, destinationDirectory: dir,
-            subtitleLangs: settings.defaultSubtitleLangs,
-            limitRateKBps: slowMode ? 1 : nil,
+            subtitleLangs: subtitleLangs,
+            includeVideoIDInFilename: settings.includeVideoIDInFilename,
+            limitRateKBps: slowMode ? 1 : (item.speedLimitKBps > 0
+                ? item.speedLimitKBps : (settings.globalSpeedLimitKBps > 0 ? settings.globalSpeedLimitKBps : nil)),
             headers: effectiveHeaders(for: item),
             cookiesFromBrowser: settings.cookiesFromBrowser,
+            proxy: settings.proxyEnabled ? settings.proxyAddress : nil,
             processHandler: { [weak self] proc in self?.mediaProcesses[item.id] = proc }
         ) { [weak self] downloaded, total, speed, phase in
             guard let strongSelf = self else { return }
@@ -685,12 +809,17 @@ final class QueueManager: ObservableObject {
         }
         await MainActor.run {
             guard let idx = self.items.firstIndex(where: { $0.id == item.id }) else { return }
+            // Guard generasi: pause/cancel/relaunch yang selesai lebih dulu
+            // tidak boleh mengubah item yang sudah digantikan (fix resurrect).
+            guard self.mediaGen[item.id] == gen,
+                  self.mediaTasks[item.id]?.isCancelled != true else { return }
             self.items[idx].status = .completed
             self.items[idx].completedAt = Date()
             self.items[idx].destinationPath = file.path
             self.items[idx].fileName = file.lastPathComponent
             NotificationService.shared.notifyCompleted(fileName: self.items[idx].fileName, fileURL: file)
             self.save()
+            self.updateDockBadge()
             self.maybeScheduleShutdown()
             self.launchNextIfNeeded()
         }
@@ -704,14 +833,24 @@ final class QueueManager: ObservableObject {
             guard let self = self else { return }
             self.pollTimer?.invalidate()
             self.pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-                self?.pollOnce()
+                Task { @MainActor in self?.pollOnce() }
             }
         }
     }
 
-    private func pollOnce() {
-        Task {
+    @MainActor private func pollOnce() {
+        guard !isPolling else { return }
+        isPolling = true
+        Task { @MainActor in
+            defer { self.isPolling = false }
             var changed = false
+            // Promosikan item terjadwal yang sudah tiba ke antrean aktif.
+            for i in items.indices where items[i].status == .queued {
+                if let start = items[i].startAt, start <= Date() {
+                    items[i].startAt = nil
+                    changed = true
+                }
+            }
             for item in items where item.status == .downloading && item.engineId != nil && item.kind != .video && item.kind != .audio {
                 do {
                     if let st = try await aria2.status(engineId: item.engineId!) {
@@ -725,8 +864,10 @@ final class QueueManager: ObservableObject {
                             self.items[idx].numSeeds = st.numSeeds
                             self.items[idx].numPeers = st.numPeers
                             self.items[idx].uploadSpeed = st.uploadSpeed
-                            if st.totalBytes > 0 {
-                                self.items[idx].ratio = Double(st.uploadSpeed) / max(1, Double(st.speedBytesPerSec))
+                            // Rasio memakai total kumulatif, bukan sampel
+                            // kecepatan sesaat (yang bisa 0 saat seeding).
+                            if st.downloadLength > 0 {
+                                self.items[idx].ratio = Double(st.uploadLength) / Double(st.downloadLength)
                             }
                             // Tunjuk hasil yang sebenarnya. Torrent magnets diberi nama
                             // sementara "magnet-xxxx"; nama asli baru diketahui

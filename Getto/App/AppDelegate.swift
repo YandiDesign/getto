@@ -61,27 +61,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func handleURLEvent(_ event: NSAppleEventDescriptor, withReply reply: NSAppleEventDescriptor) {
         guard let str = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue,
               let url = URL(string: str) else { return }
-        Logger.log("openURL: \(str)")
-        DispatchQueue.main.async {
-            NSApp.activate(ignoringOtherApps: true)
-            let scheme = url.scheme?.lowercased()
-            if scheme == "magnet" {
-                QueueManager.shared.addLinks(str)
-            } else if scheme == "getto" {
-                // getto://add?url=<encoded>&cookies=<..>&referer=<..> — teruskan
-                // ke antrean beserta header login dari browser.
-                if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
-                   let link = comps.queryItems?.first(where: { $0.name == "url" })?.value,
-                   !link.isEmpty {
-                    QueueManager.shared.addLinks(link, headers: QueueManager.headersFromScheme(comps))
-                } else {
-                    // getto://add tanpa parameter → buka sheet tambah
-                    NotificationCenter.default.post(name: .gettoOpenAddSheet, object: nil)
-                }
-            } else if url.pathExtension.lowercased() == "torrent" {
-                QueueManager.shared.addTorrentFile(url)
-            }
-        }
+        // Semua parsing/pendaftaran ada di URLRouter — jangan duplikat di sini.
+        // (String URL sengaja tidak dicatat: query bisa memuat data sensitif.)
+        Logger.log("AppleEvent URL diterima")
+        URLRouter.handle(url)
     }
 
     func applicationWillTerminate(_ notification: Notification) {

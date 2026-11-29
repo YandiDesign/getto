@@ -23,6 +23,11 @@
 		700000000000000000000014 /* ClipboardService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800000000000000000000014 /* ClipboardService.swift */; };
 		700000000000000000000015 /* NativeHostInstaller.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800000000000000000000015 /* NativeHostInstaller.swift */; };
 		700000000000000000000016 /* QueueManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800000000000000000000016 /* QueueManager.swift */; };
+		700000000000000000000043 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800000000000000000000043 /* KeychainStore.swift */; };
+		700000000000000000000044 /* LoginItemManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800000000000000000000044 /* LoginItemManager.swift */; };
+		700000000000000000000045 /* URLRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800000000000000000000045 /* URLRouter.swift */; };
+		700000000000000000000046 /* GettoToken.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800000000000000000000046 /* GettoToken.swift */; };
+		700000000000000000000047 /* GettoIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800000000000000000000047 /* GettoIntents.swift */; };
 		700000000000000000000030 /* QuickLookService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800000000000000000000035 /* QuickLookService.swift */; };
 		700000000000000000000033 /* LocalHTTPServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800000000000000000000037 /* LocalHTTPServer.swift */; };
 		700000000000000000000017 /* SidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800000000000000000000017 /* SidebarView.swift */; };
@@ -44,6 +49,8 @@
 		700000000000000000000041 /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = 800000000000000000000041 /* LICENSE */; };
 		700000000000000000000042 /* THIRD_PARTY_NOTICES.md in Resources */ = {isa = PBXBuildFile; fileRef = 800000000000000000000042 /* THIRD_PARTY_NOTICES.md */; };
 		900000000000000000000012 /* QuickLookUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 900000000000000000000011 /* QuickLookUI.framework */; };
+		700000000000000000000048 /* GettoCoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800000000000000000000048 /* GettoCoreTests.swift */; };
+		900000000000000000000014 /* XCTest.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 900000000000000000000013 /* XCTest.framework */; };
 /* End PBXBuildFile section */
 
 
@@ -67,6 +74,11 @@
 		800000000000000000000035 /* QuickLookService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickLookService.swift; sourceTree = "<group>"; };
 		800000000000000000000037 /* LocalHTTPServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalHTTPServer.swift; sourceTree = "<group>"; };
 		800000000000000000000016 /* QueueManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QueueManager.swift; sourceTree = "<group>"; };
+		800000000000000000000043 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
+		800000000000000000000044 /* LoginItemManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginItemManager.swift; sourceTree = "<group>"; };
+		800000000000000000000045 /* URLRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = URLRouter.swift; sourceTree = "<group>"; };
+		800000000000000000000046 /* GettoToken.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GettoToken.swift; sourceTree = "<group>"; };
+		800000000000000000000047 /* GettoIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GettoIntents.swift; sourceTree = "<group>"; };
 		800000000000000000000017 /* SidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarView.swift; sourceTree = "<group>"; };
 		800000000000000000000018 /* DownloadListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadListView.swift; sourceTree = "<group>"; };
 		800000000000000000000019 /* DetailPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DetailPanel.swift; sourceTree = "<group>"; };
@@ -91,6 +103,9 @@
 		800000000000000000000033 /* Getto.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Getto.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		800000000000000000000034 /* GettoNativeHost */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = GettoNativeHost; sourceTree = BUILT_PRODUCTS_DIR; };
 		900000000000000000000011 /* QuickLookUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = QuickLookUI.framework; path = System/Library/Frameworks/QuickLookUI.framework; sourceTree = SDKROOT; };
+		800000000000000000000048 /* GettoCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GettoCoreTests.swift; sourceTree = "<group>"; };
+		800000000000000000000049 /* GettoTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = GettoTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		900000000000000000000013 /* XCTest.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = XCTest.framework; path = System/Library/Frameworks/XCTest.framework; sourceTree = SDKROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -102,6 +117,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		600000000000000000000008 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				900000000000000000000014 /* XCTest.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -109,6 +132,7 @@
 			isa = PBXGroup;
 			children = (
 				200000000000000000000002 /* Getto */,
+				200000000000000000000013 /* GettoTests */,
 				200000000000000000000011 /* Products */,
 				800000000000000000000041 /* LICENSE */,
 				800000000000000000000042 /* THIRD_PARTY_NOTICES.md */,
@@ -125,6 +149,7 @@
 				200000000000000000000007 /* Views */,
 				200000000000000000000008 /* ViewModels */,
 				200000000000000000000009 /* NativeHost */,
+				200000000000000000000012 /* Intents */,
 				200000000000000000000010 /* Resources */,
 				800000000000000000000031 /* Info.plist */,
 				800000000000000000000032 /* Getto.entitlements */,
@@ -174,6 +199,10 @@
 				800000000000000000000035 /* QuickLookService.swift */,
 				800000000000000000000037 /* LocalHTTPServer.swift */,
 				800000000000000000000016 /* QueueManager.swift */,
+				800000000000000000000043 /* KeychainStore.swift */,
+				800000000000000000000044 /* LoginItemManager.swift */,
+				800000000000000000000045 /* URLRouter.swift */,
+				800000000000000000000046 /* GettoToken.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -203,6 +232,14 @@
 			path = ViewModels;
 			sourceTree = "<group>";
 		};
+		200000000000000000000012 /* Intents */ = {
+			isa = PBXGroup;
+			children = (
+				800000000000000000000047 /* GettoIntents.swift */,
+			);
+			path = Intents;
+			sourceTree = "<group>";
+		};
 		200000000000000000000009 /* NativeHost */ = {
 			isa = PBXGroup;
 			children = (
@@ -222,11 +259,20 @@
 			path = Resources;
 			sourceTree = "<group>";
 		};
+		200000000000000000000013 /* GettoTests */ = {
+			isa = PBXGroup;
+			children = (
+				800000000000000000000048 /* GettoCoreTests.swift */,
+			);
+			path = GettoTests;
+			sourceTree = "<group>";
+		};
 		200000000000000000000011 /* Products */ = {
 			isa = PBXGroup;
 			children = (
 				800000000000000000000033 /* Getto.app */,
 				800000000000000000000034 /* GettoNativeHost */,
+				800000000000000000000049 /* GettoTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -268,6 +314,23 @@
 			productReference = 800000000000000000000034 /* GettoNativeHost */;
 			productType = "com.apple.product-type.tool";
 		};
+		300000000000000000000003 /* GettoTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 400000000000000000000004 /* Build configuration list for PBXNativeTarget "GettoTests" */;
+			buildPhases = (
+				600000000000000000000008 /* Frameworks */,
+				600000000000000000000007 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				900000000000000000000015 /* PBXTargetDependency */,
+			);
+			name = GettoTests;
+			productName = GettoTests;
+			productReference = 800000000000000000000049 /* GettoTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -282,6 +345,10 @@
 					};
 					300000000000000000000002 = {
 						CreatedOnToolsVersion = 14.3.1;
+					};
+					300000000000000000000003 = {
+						CreatedOnToolsVersion = 14.3.1;
+						TestTargetID = 300000000000000000000001;
 					};
 				};
 			};
@@ -300,6 +367,7 @@
 			targets = (
 				300000000000000000000001 /* Getto */,
 				300000000000000000000002 /* GettoNativeHost */,
+				300000000000000000000003 /* GettoTests */,
 			);
 		};
 /* End PBXProject section */
@@ -344,6 +412,11 @@
 				700000000000000000000016 /* QueueManager.swift in Sources */,
 				700000000000000000000030 /* QuickLookService.swift in Sources */,
 				700000000000000000000033 /* LocalHTTPServer.swift in Sources */,
+				700000000000000000000043 /* KeychainStore.swift in Sources */,
+				700000000000000000000044 /* LoginItemManager.swift in Sources */,
+				700000000000000000000045 /* URLRouter.swift in Sources */,
+				700000000000000000000046 /* GettoToken.swift in Sources */,
+				700000000000000000000047 /* GettoIntents.swift in Sources */,
 				700000000000000000000017 /* SidebarView.swift in Sources */,
 				700000000000000000000018 /* DownloadListView.swift in Sources */,
 				700000000000000000000019 /* DetailPanel.swift in Sources */,
@@ -366,6 +439,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		600000000000000000000007 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				700000000000000000000048 /* GettoCoreTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -374,7 +455,29 @@
 			target = 300000000000000000000002 /* GettoNativeHost */;
 			targetProxy = 900000000000000000000002 /* PBXContainerItemProxy */;
 		};
+		900000000000000000000015 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 300000000000000000000001 /* Getto */;
+			targetProxy = 900000000000000000000016 /* PBXContainerItemProxy */;
+		};
 /* End PBXTargetDependency section */
+
+/* Begin PBXContainerItemProxy section */
+		900000000000000000000002 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 100000000000000000000000 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 300000000000000000000002;
+			remoteInfo = GettoNativeHost;
+		};
+		900000000000000000000016 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 100000000000000000000000 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 300000000000000000000001;
+			remoteInfo = Getto;
+		};
+/* End PBXContainerItemProxy section */
 
 /* Begin PBXVariantGroup section */
 		810000000000000000000001 /* Localizable.strings */ = {
@@ -391,17 +494,20 @@
 /* Begin PBXShellScriptBuildPhase section */
 		600000000000000000000006 /* Embed Native Host */ = {
 			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
 			files = (
 			);
 			inputPaths = (
+				"$(BUILT_PRODUCTS_DIR)/GettoNativeHost",
 			);
 			name = "Embed Native Host";
 			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/MacOS/GettoNativeHost",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "if [ -f \"$BUILT_PRODUCTS_DIR/GettoNativeHost\" ]; then\ncp -f \"$BUILT_PRODUCTS_DIR/GettoNativeHost\" \"$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/MacOS/GettoNativeHost\"\ncodesign --force -s - \"$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/MacOS/GettoNativeHost\" || true\nfi\n";
+			shellScript = "if [ -f \"$BUILT_PRODUCTS_DIR/GettoNativeHost\" ]; then\ncp -f \"$BUILT_PRODUCTS_DIR/GettoNativeHost\" \"$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/MacOS/GettoNativeHost\"\ncodesign --force -s - \"$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/MacOS/GettoNativeHost\"\nfi\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -473,8 +579,9 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 3;
 				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_TESTABILITY = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Getto/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -482,7 +589,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 13.0;
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.getto.app";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -499,8 +606,9 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 3;
 				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_TESTABILITY = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Getto/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -508,7 +616,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 13.0;
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.getto.app";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -540,6 +648,40 @@
 			};
 			name = Release;
 		};
+		500000000000000000000007 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.getto.app.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Getto.app/Contents/MacOS/Getto";
+			};
+			name = Debug;
+		};
+		500000000000000000000008 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.getto.app.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Getto.app/Contents/MacOS/Getto";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -566,6 +708,15 @@
 			buildConfigurations = (
 				500000000000000000000005 /* Debug */,
 				500000000000000000000006 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		400000000000000000000004 /* Build configuration list for PBXNativeTarget "GettoTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				500000000000000000000007 /* Debug */,
+				500000000000000000000008 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

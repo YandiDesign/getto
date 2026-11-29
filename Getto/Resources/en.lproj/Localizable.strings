@@ -51,7 +51,6 @@
 "menu.pauseAll" = "Pause All";
 "menu.resumeAll" = "Resume All";
 "menu.clearDone" = "Clear Completed";
-"common.download" = "Download";
 "add.linkPlaceholder" = "Paste one link per line…";
 "add.linkLabel" = "Link field";
 "add.loadingPreview" = "Loading preview…";
@@ -137,6 +136,8 @@
 "settings.defCodec" = "Default video codec";
 "settings.audioFormat" = "Audio format";
 "settings.audioOnlyDefault" = "Audio only by default";
+"settings.includeVideoID" = "Append video ID to filename";
+"settings.includeVideoID.note" = "Example: Video Title [dQw4w9WgXcQ].mp4. Turn off to keep just the title.";
 "settings.updateEngine" = "Update yt-dlp engine";
 "settings.inPort" = "Incoming port";
 "settings.dlLimit" = "Download limit (KB/s, 0 = unlimited)";
@@ -189,7 +190,6 @@
 "select.count" = "%d selected";
 "select.all" = "Select All";
 "select.none" = "Deselect All";
-"common.cancel" = "Cancel";
 "delete.title.single" = "Delete this download?";
 "delete.title.multi" = "Delete %d downloads?";
 "delete.body.noFile" = "There is no downloaded file on disk for this item.";
@@ -198,3 +198,33 @@
 "delete.action.files.sub" = "Files move to the Trash and are removed from the list";
 "delete.action.listOnly" = "Remove from List Only";
 "delete.action.listOnly.sub" = "Files stay in your downloads folder";
+
+// Localized labels for previously hardcoded UI (a11y + toolbar + torrent)
+"sidebar.torrent" = "Torrent";
+"detail.ratio" = "Ratio";
+"menu.quickLook" = "Quick Look";
+"menu.more" = "Menu";
+"menubar.active" = "active";
+"common.active" = "active";
+"settings.dht" = "DHT";
+"a11y.pauseHint" = "Pause this download";
+"a11y.resumeHint" = "Resume this download";
+"a11y.moreHint" = "Open download options";
+"shutdown.confirm.title" = "Shut down computer when finished?";
+"shutdown.confirm.message" = "The computer will shut down 60 seconds after all downloads finish. Add a new download to cancel.";
+"shutdown.confirm.arm" = "Enable";
+
+// P1/P2 settings + scheduling
+"settings.launchAtLogin" = "Launch Getto at login";
+"settings.proxyEnable" = "Use proxy (HTTP/SOCKS)";
+"settings.proxyAddress" = "Proxy address, e.g. socks5://127.0.0.1:1080";
+"settings.proxyNote" = "Applies to new downloads. Leave empty to use the system proxy.";
+"settings.resetQueue.files" = "Delete all + files";
+"settings.resetQueue.listOnly" = "Remove from list only";
+"settings.resetQueue.confirm" = "Remove every download from the queue? This cannot be undone.";
+"schedule.title" = "Start time";
+"schedule.immediate" = "Start now";
+"schedule.custom" = "Schedule…";
+"item.speedLimit" = "Speed limit (KB/s, 0 = global)";
+
+"sidebar.queued" = "Queued";

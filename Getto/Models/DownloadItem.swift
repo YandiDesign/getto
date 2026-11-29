@@ -57,6 +57,15 @@ struct DownloadItem: Identifiable, Codable, Hashable {
     var uploadSpeed: Int64 = 0
     var ratio: Double = 0
     var phaseDescription: String?
+    /// Pilihan file di dalam torrent. Dulu diselundupkan lewat `phaseDescription`
+    /// sehingga hilang saat metadata magnet di-handoff ke gid baru.
+    var selectedTorrentFileIndexes: [Int]?
+    /// Batas kecepatan per item (KB/s). 0 = pakai batas global.
+    var speedLimitKBps: Int = 0
+    /// Jadwal mulai unduhan. nil = mulai segera.
+    var startAt: Date?
+    /// Opsi media khusus untuk unduhan ini. nil = pakai default Pengaturan.
+    var mediaOptions: MediaOptions?
     /// Header HTTP kustom per item (Cookie dari browser, Referer, auth, dsb).
     /// Disimpan di antrean agar tetap dipakai setelah restart.
     var headers: [String: String] = [:]
@@ -94,6 +103,10 @@ struct DownloadItem: Identifiable, Codable, Hashable {
         uploadSpeed = try c.decodeIfPresent(Int64.self, forKey: .uploadSpeed) ?? 0
         ratio = try c.decodeIfPresent(Double.self, forKey: .ratio) ?? 0
         phaseDescription = try c.decodeIfPresent(String.self, forKey: .phaseDescription)
+        selectedTorrentFileIndexes = try c.decodeIfPresent([Int].self, forKey: .selectedTorrentFileIndexes)
+        speedLimitKBps = try c.decodeIfPresent(Int.self, forKey: .speedLimitKBps) ?? 0
+        startAt = try c.decodeIfPresent(Date.self, forKey: .startAt)
+        mediaOptions = try c.decodeIfPresent(MediaOptions.self, forKey: .mediaOptions)
         headers = try c.decodeIfPresent([String: String].self, forKey: .headers) ?? [:]
     }
 
@@ -152,8 +165,12 @@ struct DownloadItem: Identifiable, Codable, Hashable {
         // Hapus ".." untuk cegah traversal
         while s.contains("..") { s = s.replacingOccurrences(of: "..", with: "_") }
         if s.isEmpty { s = "unduhan" }
-        // Batasi panjang (HFS+/APFS aman di 255 byte)
-        if s.count > 200 { s = String(s.prefix(200)) }
+        // Batasi panjang dalam BYTE UTF-8 (APFS: 255 byte). Pemotongan per
+        // karakter bisa memecah sequence multibyte dan tetap melebihi limit.
+        let maxBytes = 240
+        if s.utf8.count > maxBytes {
+            while s.utf8.count > maxBytes { s.removeLast() }
+        }
         return s
     }
 }

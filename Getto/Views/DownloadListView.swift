@@ -415,8 +415,40 @@ struct DownloadCard: View {
                 onRemoveFromList: { queue.cancel(item) }
             )
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(item.fileName), \(itemSubtitleLine(item))")
+        .modifier(CardAccessibility(item: item, queue: queue, selectionMode: selectionMode, highlighted: highlighted))
+    }
+
+    /// Baris tetap menjadi kontainer (`children: .contain`) supaya tombol
+    /// Pause/Resume dan "…" di dalamnya masih bisa dijangkau VoiceOver.
+    /// `.combine` sebelumnya meruntuhkan semua anak jadi satu elemen mati.
+    private struct CardAccessibility: ViewModifier {
+        let item: DownloadItem
+        let queue: QueueManager
+        let selectionMode: Bool
+        let highlighted: Bool
+
+        func body(content: Content) -> some View {
+            let base = content
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("\(item.fileName), \(itemSubtitleLine(item))")
+                .accessibilityAddTraits(highlighted ? .isSelected : [])
+            if selectionMode {
+                base
+            } else {
+                switch item.status {
+                case .downloading, .queued, .seeding:
+                    base.accessibilityAction(named: NSLocalizedString("menu.pause", value: "Pause", comment: "")) {
+                        queue.pause(item)
+                    }
+                case .paused, .failed:
+                    base.accessibilityAction(named: NSLocalizedString("menu.resume", value: "Resume", comment: "")) {
+                        queue.resume(item)
+                    }
+                case .completed:
+                    base
+                }
+            }
+        }
     }
 
     private var checkmark: some View {
@@ -457,6 +489,8 @@ struct DownloadCard: View {
                 .buttonStyle(.plain)
                 .noFocusRing()
                 .help(NSLocalizedString("menu.pause", value: "Pause", comment: ""))
+                .accessibilityLabel(NSLocalizedString("menu.pause", value: "Pause", comment: ""))
+                .accessibilityHint(NSLocalizedString("a11y.pauseHint", value: "Jeda unduhan ini", comment: ""))
             case .paused, .failed:
                 Button { queue.resume(item) } label: {
                     Image(systemName: "play.fill")
@@ -468,6 +502,8 @@ struct DownloadCard: View {
                 .buttonStyle(.plain)
                 .noFocusRing()
                 .help(NSLocalizedString("menu.resume", value: "Resume", comment: ""))
+                .accessibilityLabel(NSLocalizedString("menu.resume", value: "Resume", comment: ""))
+                .accessibilityHint(NSLocalizedString("a11y.resumeHint", value: "Lanjutkan unduhan ini", comment: ""))
             case .completed:
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 24))
@@ -483,6 +519,8 @@ struct DownloadCard: View {
                 }
                 .buttonStyle(.plain)
                 .noFocusRing()
+                .help(NSLocalizedString("menu.pause", value: "Pause", comment: ""))
+                .accessibilityLabel(NSLocalizedString("menu.pause", value: "Pause", comment: ""))
             }
             CardMenuButton(item: item, queue: queue)
         }
@@ -522,7 +560,8 @@ struct DownloadCard: View {
                     onRemoveFromList: { queue.cancel(item) }
                 )
             }
-            .accessibilityLabel("Menu")
+            .accessibilityLabel(NSLocalizedString("menu.more", value: "Menu", comment: "Tombol opsi tambahan baris unduhan"))
+            .accessibilityHint(NSLocalizedString("a11y.moreHint", value: "Buka menu unduhan", comment: ""))
         }
 
         private func dismissThen(_ action: @escaping () -> Void) {
@@ -552,7 +591,7 @@ struct DownloadCard: View {
                 }
             }
             if item.status == .completed {
-                menuRow("eye", "Quick Look") {
+                menuRow("eye", NSLocalizedString("menu.quickLook", value: "Quick Look", comment: "")) {
                     dismissThen { _ = QuickLookService.shared.toggle(urls: [URL(fileURLWithPath: item.destinationPath)]) }
                 }
                 menuRow("doc.on.doc", NSLocalizedString("menu.openFile", value: "Buka File", comment: "")) {
@@ -600,7 +639,7 @@ struct DownloadCard: View {
             NSPasteboard.general.setString(item.urlString, forType: .string)
         }
         if item.status == .completed {
-            Button("Quick Look") {
+            Button(NSLocalizedString("menu.quickLook", value: "Quick Look", comment: "")) {
                 _ = QuickLookService.shared.toggle(urls: [URL(fileURLWithPath: item.destinationPath)])
             }
             Button(NSLocalizedString("menu.openFile", value: "Buka File", comment: "")) { NSWorkspace.shared.open(URL(fileURLWithPath: item.destinationPath)) }
@@ -674,7 +713,8 @@ struct DownloadTile: View {
                 onRemoveFromList: { queue.cancel(item) }
             )
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityLabel("\(item.fileName), \(itemSubtitleLine(item))")
+        .accessibilityAddTraits(highlighted ? .isSelected : [])
     }
 }

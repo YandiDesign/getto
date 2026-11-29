@@ -4,7 +4,12 @@ import Combine
 /// Jembatan Settings UI <-> AppSettings (Codable) di QueueManager.
 final class SettingsViewModel: ObservableObject {
     @Published var settings: AppSettings {
-        didSet { QueueManager.shared.settings = settings }
+        didSet {
+            if oldValue.launchAtLogin != settings.launchAtLogin {
+                LoginItemManager.setEnabled(settings.launchAtLogin)
+            }
+            QueueManager.shared.settings = settings
+        }
     }
     @Published var nativeHostStatus: String = ""
     @Published var ytDlpVersion: String = ""

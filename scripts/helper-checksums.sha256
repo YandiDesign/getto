@@ -1,0 +1,13 @@
+# SHA-256 helper binaries yang diunduh scripts/fetch-binaries.sh.
+#Format: <sha256>  <logical-key>  (key dipakai fetch-binaries.sh untuk verifikasi)
+# Versi PIN — naikkan baris ini hanya bareng perubahan URL di fetch-binaries.sh.
+
+0f192b7ec147ab6288885d6351d9ab67367640029b4377576ef46dd79cf7b202  yt-dlp_macos
+a1d9289404b353619749d5d7108b8ded5c1be0d10d236ac13d2d4fc67f89b65b  ffmpeg-intel.zip
+ca8945e5eef946a246d29c943b21f10db345a2ef050dd7ea1c77f877277dc2fa  ffmpeg-intel/ffmpeg
+2d645bb619ba294ae7a4f7a01aa251d549610bfdcd82c7ec03fc963afcb59d5a  ffmpeg-arm.zip
+f3cc9de031a39020b7285a62667b951949a0377483b7cbf708c7126234fda34f  ffmpeg-arm/ffmpeg
+1f204230f0743a7a88a2f144ac6c4e8da3ae021da098a5ebfcd8ea426d5584dc  aria2-osx-64/aria2c
+48fcb13e87e87821c4757d4f7024d2bd8c40b4ca81171e38292ae509c0dda41b  aria2-osx-64/libaria2.0.dylib
+811be9c461a922075863865917752e3cb5fa255bc078603fe978af60909cdeeb  aria2-osx-arm64/aria2c
+6b998e93f0561284cca9051dbdc81d7ea94d5b964d39dd59b6aaa069a93fc3e6  aria2-osx-arm64/libaria2.0.dylib

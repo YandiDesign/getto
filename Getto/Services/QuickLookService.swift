@@ -16,7 +16,9 @@ final class QuickLookService: NSObject, QLPreviewPanelDataSource {
     static func shouldPreview(item: DownloadItem?, firstResponder: NSResponder?) -> Bool {
         if firstResponder is NSTextView { return false }
         if firstResponder is NSControl { return false }
-        guard let item = item, item.status == .completed else { return false }
+        // Torrent yang sedang seeding filenya sudah lengkap — boleh dipratinjau.
+        guard let item = item,
+              item.status == .completed || (item.status == .seeding && item.progress >= 1) else { return false }
         return FileManager.default.fileExists(atPath: item.destinationPath)
     }
 

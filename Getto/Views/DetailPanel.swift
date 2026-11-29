@@ -7,6 +7,7 @@ struct DetailPanel: View {
     @ObservedObject var queue: QueueManager
     @Binding var showAdd: Bool
     @AppStorage("getto.appearance") private var appearance: String = "system"
+    @State private var showShutdownConfirm = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -20,6 +21,16 @@ struct DetailPanel: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Mematikan komputer itu destruktif: minta konfirmasi sebelum mengaktifkan.
+        // Mematikan kembali toggle (membatalkan) tetap langsung tanpa dialog.
+        .alert(NSLocalizedString("shutdown.confirm.title", value: "Matikan komputer setelah selesai?", comment: ""), isPresented: $showShutdownConfirm) {
+            Button(NSLocalizedString("common.cancel", value: "Batal", comment: ""), role: .cancel) {}
+            Button(NSLocalizedString("shutdown.confirm.arm", value: "Aktifkan", comment: "")) {
+                queue.settings.shutdownWhenDone = true
+            }
+        } message: {
+            Text(NSLocalizedString("shutdown.confirm.message", value: "Komputer akan dimatikan 60 detik setelah semua unduhan selesai. Tambahkan unduhan baru untuk membatalkan.", comment: ""))
+        }
     }
 
     // MARK: - Bar ikon kanan atas ala desain
@@ -43,7 +54,11 @@ struct DetailPanel: View {
                     queue.toggleSlowMode()
                 }
                 GlassIconButton(systemImage: "power", help: NSLocalizedString("shutdown.toggle", value: "Matikan otomatis saat selesai", comment: ""), active: queue.settings.shutdownWhenDone) {
-                    queue.settings.shutdownWhenDone.toggle()
+                    if queue.settings.shutdownWhenDone {
+                        queue.settings.shutdownWhenDone = false
+                    } else {
+                        showShutdownConfirm = true
+                    }
                 }
                 GlassIconButton(systemImage: "slider.horizontal.3", help: NSLocalizedString("settings.title", value: "Pengaturan", comment: "")) {
                     // showSettingsWindow: = selector resmi pembuka scene Settings SwiftUI di macOS 13+
@@ -193,7 +208,7 @@ struct DetailPanel: View {
                         statTile("Seeds", "\(item.numSeeds)")
                         statTile("Peers", "\(item.numPeers)")
                         statTile("Upload", formatSpeed(item.uploadSpeed))
-                        statTile("Rasio", String(format: "%.2f", item.ratio))
+                        statTile(NSLocalizedString("detail.ratio", value: "Ratio", comment: ""), String(format: "%.2f", item.ratio))
                     }
                 }
 
@@ -220,7 +235,7 @@ struct DetailPanel: View {
                         actionButton(icon: "magnifyingglass", title: NSLocalizedString("detail.finder", value: "Tampilkan di Finder", comment: "")) {
                             NSWorkspace.shared.selectFile(item.destinationPath, inFileViewerRootedAtPath: (item.destinationPath as NSString).deletingLastPathComponent)
                         }
-                        actionButton(icon: "eye", title: "Quick Look") {
+                        actionButton(icon: "eye", title: NSLocalizedString("menu.quickLook", value: "Quick Look", comment: "")) {
                             _ = QuickLookService.shared.toggle(urls: [URL(fileURLWithPath: item.destinationPath)])
                         }
                         actionButton(icon: "doc.on.doc", title: NSLocalizedString("detail.copyLink", value: "Salin Link", comment: "")) {
@@ -278,36 +293,44 @@ struct DetailPanel: View {
     }
 
     private func sourceRow(icon: String, title: String, value: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: icon)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.blue)
-                    .frame(width: 20)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(.system(size: 10.5))
-                        .foregroundColor(.secondary)
-                    Text(value.isEmpty ? "—" : value)
-                        .font(.system(size: 12))
-                        .foregroundColor(.blue)
-                        .underline()
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+        Group {
+            // Baris tanpa nilai (mis. item lokal/belum selesai) jangan
+            // ditampilkan sebagai tombol mati yang bisa difokuskan.
+            if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                EmptyView()
+            } else {
+                Button(action: action) {
+                    HStack(spacing: 8) {
+                        Image(systemName: icon)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(.blue)
+                            .frame(width: 20)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(title)
+                                .font(.system(size: 10.5))
+                                .foregroundColor(.secondary)
+                            Text(value)
+                                .font(.system(size: 12))
+                                .foregroundColor(.blue)
+                                .underline()
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(.vertical, 5)
+                    .padding(.horizontal, 8)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .contentShape(Rectangle())
                 }
-                Spacer(minLength: 4)
-                Image(systemName: "arrow.up.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundColor(.secondary)
+                .buttonStyle(.plain)
+                .noFocusRing()
+                .accessibilityLabel("\(title): \(value)")
             }
-            .padding(.vertical, 5)
-            .padding(.horizontal, 8)
-            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .noFocusRing()
-        .accessibilityLabel("\(title): \(value)")
     }
 
     private func statusPill(_ status: DownloadStatus) -> some View {

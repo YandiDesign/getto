@@ -86,7 +86,7 @@ enum MediaAudioFormat: String, Codable, CaseIterable {
     case mp3, m4a, opus, flac
 }
 
-struct MediaOptions: Codable {
+struct MediaOptions: Codable, Hashable {
     var quality: MediaQuality = .best
     var container: MediaVideoContainer = .mp4
     var videoCodec: MediaVideoCodec = .auto

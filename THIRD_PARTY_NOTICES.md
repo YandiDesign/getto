@@ -19,7 +19,7 @@ Status di bawah diverifikasi langsung dari binary hasil unduhan
 |---|---|---|---|---|
 | yt-dlp | 2026.08.19 | github.com/yt-dlp/yt-dlp (PyInstaller, universal) | **Unlicense** (domain publik) | Tidak |
 | ffmpeg (x86_64) | 6.1 "tessus" | evermeet.cx (`--enable-gpl --enable-version3`) | **GPL-2.0-or-later** | **Ya** |
-| ffmpeg (arm64) | 8.0 | osxexperts.net (`--enable-gpl`) | **GPL-2.0-or-later** | **Ya** |
+| ffmpeg (arm64) | 9.1 | osxexperts.net (`--enable-gpl`) | **GPL-2.0-or-later** | **Ya** |
 | aria2c + libaria2 | 1.37.0 | conda-forge (`osx-64`, `osx-arm64`) | **GPL-2.0-or-later** | **Ya** |
 | libcrypto.3 / libssl.3 | OpenSSL 3.x | conda-forge | **Apache-2.0** | Tidak |
 | libxml2 | 2.15.2+ | conda-forge | **MIT** | Tidak |
@@ -95,7 +95,7 @@ Source = source upstream persis pada versi yang dipakai + konfigurasi build
 |---|---|
 | aria2 1.37.0 | https://github.com/aria2/aria2/releases/tag/release-1.37.0 |
 | ffmpeg 6.1 (x86_64) | https://ffmpeg.org/releases/ffmpeg-6.1.tar.xz + flag `configuration` di atas |
-| ffmpeg 8.0 (arm64) | https://ffmpeg.org/releases/ (tag 8.0) + flag `configuration` di atas |
+| ffmpeg 9.1 (arm64) | https://ffmpeg.org/releases/ (tag 9.1) + flag `configuration` di atas |
 | yt-dlp 2026.08.19 | https://github.com/yt-dlp/yt-dlp/tree/2026.08.19 |
 | libaria2 + dylib lain | source package conda-forge, channel `conda-forge`, subdir `osx-64` / `osx-arm64` |
 
@@ -121,7 +121,7 @@ header lisensi pihak ketiga yang perlu diatribusikan.
 
 Kode ekstensi (`chrome-extension/`) ikut berlisensi MIT. Key publik di
 `manifest.json` (`"key"`) sengaja dipublikasikan agar ID ekstensi
-`0n9n3m074864m7mlo9n519nll233ok3l` tetap stabil. **Private key-nya
+`anjndmaheigemhmlojnfbjnllcddokdl` tetap stabil. **Private key-nya
 (`getto-extension-key.pem`) tidak boleh di-commit** dan sudah masuk
 `.gitignore`.
 

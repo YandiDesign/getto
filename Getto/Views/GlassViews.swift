@@ -125,7 +125,7 @@ struct GlassIconButton: View {
         .overlay(Circle().strokeBorder(active ? Color.blue : Color.white.opacity(0.3), lineWidth: 1.5))
         .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
         .contentShape(Circle())
-        .help(help + (active ? " (aktif)" : ""))
+        .help(help + (active ? " (\(NSLocalizedString("common.active", value: "active", comment: "Suffix pada tooltip tombol aktif")))" : ""))
         .accessibilityLabel(help)
     }
 }
@@ -260,14 +260,27 @@ struct SpeedSparkline: View {
 
 // MARK: - Waktu relatif (id/en)
 
+/// Bahasa aktif aplikasi: pakai lokal bundle (mengikuti `AppleLanguages`
+/// per-app yang diatur di Pengaturan), bukan `Locale.preferredLanguages`
+/// mentah yang mengabaikan pilihan bahasa di dalam aplikasi.
+private func appLanguagePrefix() -> String {
+    if let bundled = Bundle.main.preferredLocalizations.first { return bundled }
+    if let stored = UserDefaults.standard.array(forKey: "AppleLanguages") as? [String],
+       let first = stored.first { return first }
+    return Locale.preferredLanguages.first ?? "en"
+}
+
 func relativeTimeString(from date: Date) -> String {
-    let isID = (Locale.preferredLanguages.first ?? "en").hasPrefix("id")
-    let mins = Int(Date().timeIntervalSince(date) / 60)
+    let isID = appLanguagePrefix().hasPrefix("id")
+    let mins = max(0, Int(Date().timeIntervalSince(date) / 60))
     if mins < 1 { return isID ? "baru saja" : "just now" }
+    if mins == 1 { return isID ? "1 menit yang lalu" : "1 minute ago" }
     if mins < 60 { return isID ? "\(mins) menit yang lalu" : "\(mins) minutes ago" }
     let hours = mins / 60
+    if hours == 1 { return isID ? "1 jam yang lalu" : "1 hour ago" }
     if hours < 24 { return isID ? "\(hours) jam yang lalu" : "\(hours) hours ago" }
     let days = hours / 24
+    if days == 1 { return isID ? "1 hari yang lalu" : "1 day ago" }
     return isID ? "\(days) hari yang lalu" : "\(days) days ago"
 }
 
@@ -311,15 +324,19 @@ extension View {
     }
 }
 
-// MARK: - Matikan focus ring default macOS
+// MARK: - Focus ring tombol kustom
 
-/// App ini memakai tombol kustom (`.buttonStyle(.plain)`) yang sudah
-/// menandai statusnya sendiri lewat warna/border, jadi focus ring abu-abu
-/// bawaan macOS hanya menambah noise. API resmi untuk mematikan ring saja
-/// (`focusEffectDisabled()`) baru ada di macOS 14 dan toolchain proyek ini
-/// masih SDK 13, jadi tombol dibuat tidak bisa difokuskan.
+/// Tombol kustom di app ini memakai `.buttonStyle(.plain)` yang sudah
+/// menandai statusnya sendiri lewat warna/border; ring abu-abu bawaan
+/// tidak diperlukan. API `focusEffectDisabled()` baru tersedia di macOS 14,
+/// SDK proyek ini masih 13 — jadi jangan dipakai sebagai satu-satunya jalur.
+///
+/// PENTING: jangan pernah memakai `focusable(false)` di sini. Itu mengeluarkan
+/// semua tombol dari navigasi Tab / Full Keyboard Access. Semua pemanggil
+/// sudah `.buttonStyle(.plain)`, yang pada macOS 13 tidak menggambar ring
+/// abu-abu tebal, jadi tombol tetap bisa difokuskan dan dioperasikan.
 extension View {
     func noFocusRing() -> some View {
-        focusable(false)
+        self
     }
 }

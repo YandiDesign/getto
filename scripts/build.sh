@@ -7,7 +7,8 @@ ROOT="$SCRIPT_DIR/.."
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 
 cd "$ROOT"
-bash scripts/fetch-binaries.sh || echo "WARN: lanjut tanpa semua binary"
+# Gambar gagal → build gagal. Jangan pernah diamkan error unduhan/checksum.
+bash scripts/fetch-binaries.sh
 
 # Tanpa -arch: pakai ARCHS proyek (universal). Debug build lokal otomatis
 # hanya arch aktif (ONLY_ACTIVE_ARCH=YES), Release membangun keduanya.
@@ -20,7 +21,10 @@ xcodebuild -project Getto.xcodeproj \
 
 APP="$ROOT/build/Getto.app"
 echo "Codesign binary pendukung..."
-find "$APP/Contents/MacOS" -type f -perm +111 -exec codesign --force -s - --options runtime {} \; || true
-codesign --force --deep -s - --options runtime "$APP" || true
+find "$APP/Contents/MacOS" -type f -perm -111 -exec codesign --force -s - --options runtime {} \;
+codesign --force --deep -s - --options runtime "$APP"
+echo "Verifikasi tanda tangan..."
+find "$APP/Contents/MacOS" -type f -perm -111 -exec codesign --verify --strict {} \;
+codesign --verify --strict --deep "$APP"
 echo "OK: $APP"
-codesign -dv "$APP" 2>&1 | head -5 || true
+codesign -dv "$APP" 2>&1 | sed -n '1,5p'

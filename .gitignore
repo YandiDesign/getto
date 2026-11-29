@@ -20,7 +20,7 @@ xcuserdata/
 
 # Kunci privat & sertifikat — JANGAN pernah di-commit.
 # getto-extension-key.pem = private key Chrome extension ID
-# 0n9n3m074864m7mlo9n519nll233ok3l (public key-nya ada di
+# anjndmaheigemhmlojnfbjnllcddokdl (public key-nya ada di
 # chrome-extension/manifest.json). Commit ini = siapa pun bisa menandatangani
 # update untuk ID tersebut.
 *.pem

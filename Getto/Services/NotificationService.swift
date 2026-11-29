@@ -19,10 +19,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func notifyCompleted(fileName: String, fileURL: URL?) {
-        guard QueueManager.shared.settings.notifyCompleted else {
-            NSApp.dockTile.badgeLabel = nil
-            return
-        }
+        guard QueueManager.shared.settings.notifyCompleted else { return }
         let content = UNMutableNotificationContent()
         content.title = NSLocalizedString("notif.done.title", value: "Unduhan selesai", comment: "")
         content.body = fileName
@@ -38,7 +35,8 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         }
         let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req)
-        NSApp.dockTile.badgeLabel = nil
+        // Badge dihitung ulang oleh QueueManager (bisa jadi masih ada unduhan
+        // aktif lain — menghapusnya di sini salah).
         NSApp.requestUserAttention(.informationalRequest)
     }
 

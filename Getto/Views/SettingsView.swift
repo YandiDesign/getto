@@ -11,6 +11,7 @@ struct SettingsView: View {
     @AppStorage("getto.appearance") private var appearance: String = "system"
     @AppStorage("getto.language") private var language: String = "system"
     @State private var showRestartHint = false
+    @State private var showResetConfirm = false
 
     var body: some View {
         TabView {
@@ -35,6 +36,7 @@ struct SettingsView: View {
                         .noFocusRing()
                 }
             }
+            Toggle(tr("settings.launchAtLogin", "Jalankan Getto saat login"), isOn: $vm.settings.launchAtLogin)
             Toggle(tr("settings.firstRunNotice", "Tampilkan catatan tanggung jawab saat pertama dibuka"), isOn: $vm.settings.showFirstRunNotice)
             Picker(tr("settings.appearance", "Tampilan"), selection: $appearance) {
                 Text(tr("settings.appearance.system", "Mengikuti sistem")).tag("system")
@@ -61,9 +63,11 @@ struct SettingsView: View {
                     .noFocusRing()
                 }
             }
-            Toggle(tr("settings.notifyDone", "Notifikasi saat unduhan selesai"), isOn: $vm.settings.notifyCompleted)
-            Toggle(tr("settings.notifyFail", "Notifikasi saat unduhan gagal"), isOn: $vm.settings.notifyFailed)
-            Toggle(tr("settings.shutdown", "Matikan komputer saat semua unduhan selesai"), isOn: $vm.settings.shutdownWhenDone)
+            Group {
+                Toggle(tr("settings.notifyDone", "Notifikasi saat unduhan selesai"), isOn: $vm.settings.notifyCompleted)
+                Toggle(tr("settings.notifyFail", "Notifikasi saat unduhan gagal"), isOn: $vm.settings.notifyFailed)
+                Toggle(tr("settings.shutdown", "Matikan komputer saat semua unduhan selesai"), isOn: $vm.settings.shutdownWhenDone)
+            }
             Text(tr("settings.shutdownNote", "Komputer dimatikan 60 detik setelah selesai (bisa dibatalkan dengan menambah unduhan). Butuh izin Aksesibilitas saat pertama dipakai."))
                 .font(.caption).foregroundColor(.secondary)
             Text(tr("settings.privacy", "Getto tidak mengirim data apa pun ke server pihak ketiga."))
@@ -103,6 +107,8 @@ struct SettingsView: View {
                 ForEach(MediaAudioFormat.allCases, id: \.self) { a in Text(a.rawValue.uppercased()).tag(a) }
             }
             Toggle(tr("settings.audioOnlyDefault", "Audio saja sebagai default"), isOn: $vm.settings.defaultAudioOnly)
+            Toggle(tr("settings.includeVideoID", "Tambahkan ID video di nama file"), isOn: $vm.settings.includeVideoIDInFilename)
+                .help(tr("settings.includeVideoID.note", "Contoh: Judul Video [dQw4w9WgXcQ].mp4. Matikan agar nama file hanya judul."))
             Picker(tr("settings.cookiesFromBrowser", "Cookie browser otomatis (video)"), selection: $vm.settings.cookiesFromBrowser) {
                 Text(tr("settings.cookiesFromBrowser.off", "Mati")).tag("")
                 Text("Chrome").tag("chrome")
@@ -144,8 +150,8 @@ struct SettingsView: View {
                 Text(tr("settings.seedRatio", "Batas rasio seeding"))
                 TextField("1.0", value: $vm.settings.torrentSeedRatioLimit, formatter: NumberFormatter()).frame(width: 80)
             }
-            Toggle(tr("settings.handleMagnet", "Tangani magnet link"), isOn: $vm.settings.handleMagnetLinks)
-            Toggle(tr("settings.handleTorrent", "Tangani file .torrent"), isOn: $vm.settings.handleTorrentFiles)
+            Toggle(tr("settings.handleMagnet", "Tangani magnet link"), isOn: $vm.settings.handleMagnetLinksEnabled)
+            Toggle(tr("settings.handleTorrent", "Tangani file .torrent"), isOn: $vm.settings.handleTorrentFilesEnabled)
         }
     }
 
@@ -157,6 +163,13 @@ struct SettingsView: View {
                 SecureField(tr("settings.password", "Password"), text: $vm.settings.httpPassword)
             }
             Text(tr("settings.headersNote", "Header kustom per unduhan diisi lewat sheet Tambah → Lanjutan."))
+                .font(.caption).foregroundColor(.secondary)
+            Divider()
+            Toggle(tr("settings.proxyEnable", "Gunakan proxy (HTTP/SOCKS)"), isOn: $vm.settings.proxyEnabled)
+            TextField(tr("settings.proxyAddress", "Alamat proxy, cth. socks5://127.0.0.1:1080"), text: $vm.settings.proxyAddress)
+                .font(.caption).textSelection(.enabled)
+                .disabled(!vm.settings.proxyEnabled)
+            Text(tr("settings.proxyNote", "Berlaku untuk unduhan baru. Kosongkan alamat untuk memakai proxy sistem."))
                 .font(.caption).foregroundColor(.secondary)
         }
     }
@@ -185,9 +198,20 @@ struct SettingsView: View {
             Button(tr("settings.showLog", "Tampilkan Log")) { Logger.revealLog() }
                 .noFocusRing()
             Button(tr("settings.resetQueue", "Reset antrean (hapus semua)")) {
-                QueueManager.shared.clearCompleted()
+                showResetConfirm = true
             }
             .noFocusRing()
+            .confirmationDialog(tr("settings.resetQueue", "Reset antrean (hapus semua)"), isPresented: $showResetConfirm) {
+                Button(tr("settings.resetQueue.files", "Hapus semua + file"), role: .destructive) {
+                    QueueManager.shared.resetAll(deleteFiles: true)
+                }
+                Button(tr("settings.resetQueue.listOnly", "Hapus dari daftar saja")) {
+                    QueueManager.shared.resetAll(deleteFiles: false)
+                }
+                Button(tr("common.cancel", "Batal"), role: .cancel) {}
+            } message: {
+                Text(tr("settings.resetQueue.confirm", "Hapus seluruh antrean? Tindakan ini tidak bisa dibatalkan."))
+            }
             Text(tr("settings.sandboxNote", "Sandbox: nonaktif. Hardened Runtime: aktif. Binary pendukung ditandatangani di dalam bundle."))
                 .font(.caption).foregroundColor(.secondary)
         }

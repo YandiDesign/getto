@@ -12,8 +12,9 @@ struct SidebarView: View {
     private let library: [(SidebarSelection, String, String)] = [
         (.all, "arrow.down.circle", NSLocalizedString("sidebar.all", value: "Semua Unduhan", comment: "")),
         (.active, "clock", NSLocalizedString("sidebar.active", value: "Sedang Berjalan", comment: "")),
+        (.queued, "tray.and.arrow.down", NSLocalizedString("sidebar.queued", value: "Dalam Antrean", comment: "")),
         (.completed, "checkmark.circle", NSLocalizedString("sidebar.done", value: "Selesai", comment: "")),
-        (.torrents, "arrow.2.circlepath", "Torrent"),
+        (.torrents, "arrow.2.circlepath", NSLocalizedString("sidebar.torrent", value: "Torrent", comment: "")),
         (.media, "play.rectangle", NSLocalizedString("sidebar.media", value: "Video & Audio", comment: "")),
         (.failed, "xmark.circle", NSLocalizedString("sidebar.failed", value: "Gagal", comment: "")),
     ]

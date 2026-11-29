@@ -1,10 +1,11 @@
 import AppKit
 import Foundation
+import Security
 
 /// Native Messaging host untuk ekstensi Chrome (Manifest V3).
 /// Protokol: stdin/stdout dengan prefix panjang 4-byte little-endian (uint32) + JSON.
-/// Pesan dari ekstensi: {"action":"add","url":"...","cookies":"...","referer":"..."}
-/// Balasan: {"ok":true,"message":"..."}
+/// Pesan dari ekstensi: {"action":"hello"|"add"|"ping", ...}
+/// Balasan: {"ok":true,...}; `hello` menyertakan token HTTP untuk ekstensi.
 ///
 /// Binary ini dibundel di Contents/MacOS/GettoNativeHost dan didaftarkan lewat
 /// manifest com.getto.host.json oleh NativeHostInstaller.
@@ -13,18 +14,74 @@ import Foundation
 /// (ID ekstensi stabil, sama dengan `key` di manifest.json):
 /// `anjndmaheigemhmlojnfbjnllcddokdl`.
 
-func readMessage() -> [String: Any]? {
-    let stdin = FileHandle.standardInput
-    let lenData = stdin.readData(ofLength: 4)
-    guard lenData.count == 4 else { return nil }
-    let len: UInt32 = lenData.withUnsafeBytes { $0.load(as: UInt32.self) }.littleEndian
-    guard len > 0 && len < 10 * 1024 * 1024 else { return nil }
-    let payload = stdin.readData(ofLength: Int(len))
-    guard payload.count == Int(len) else { return nil }
-    return (try? JSONSerialization.jsonObject(with: payload) as? [String: Any])
+private let appVersion = "1.0"
+private let localPort = 17842
+
+/// Target GettoNativeHost hanya mengompilasi main.swift, jadi helper token
+/// tidak bisa di-import. Jalur file dan algoritma SAMA dengan GettoToken.swift
+/// di app — kedua proses membaca file yang identik.
+private enum HostToken {
+    static var url: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("Getto/http-token")
+    }
+
+    static func readOrCreate() -> String {
+        if let raw = try? String(contentsOf: url, encoding: .utf8) {
+            let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if token.count == 64, token.allSatisfy({ $0.isHexDigit }) { return token }
+        }
+        var bytes = [UInt8](repeating: 0, count: 32)
+        let status = bytes.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
+        let token: String
+        if status == errSecSuccess {
+            token = bytes.map { String(format: "%02x", $0) }.joined()
+        } else {
+            token = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "")
+        }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? token.write(to: url, atomically: true, encoding: .utf8)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        return token
+    }
 }
 
-func writeMessage(_ dict: [String: Any]) {
+private enum Incoming {
+    case message([String: Any])
+    case eof
+    case malformed
+}
+
+/// Pipe bisa mengembalikan lebih sedikit byte dari yang diminta — loop
+/// sampai panjang terpenuhi. JSON rusak dilewatkan (skip), bukan menghentikan
+/// host.
+private func readMessage() -> Incoming {
+    let stdin = FileHandle.standardInput
+    let first = stdin.readData(ofLength: 4)
+    guard !first.isEmpty else { return .eof }
+    var lenData = first
+    while lenData.count < 4 {
+        let chunk = stdin.readData(ofLength: 4 - lenData.count)
+        if chunk.isEmpty { return .eof }
+        lenData.append(chunk)
+    }
+    let length = lenData.withUnsafeBytes { $0.load(as: UInt32.self).littleEndian }
+    guard length > 0 && length < 10 * 1024 * 1024 else { return .malformed }
+
+    var payload = Data()
+    while payload.count < Int(length) {
+        let chunk = stdin.readData(ofLength: Int(length) - payload.count)
+        if chunk.isEmpty { return .eof }
+        payload.append(chunk)
+    }
+    guard let obj = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any] else {
+        return .malformed
+    }
+    return .message(obj)
+}
+
+private func writeMessage(_ dict: [String: Any]) {
     guard let data = try? JSONSerialization.data(withJSONObject: dict) else { return }
     var len = UInt32(data.count).littleEndian
     let header = Data(bytes: &len, count: 4)
@@ -32,54 +89,42 @@ func writeMessage(_ dict: [String: Any]) {
     FileHandle.standardOutput.write(data)
 }
 
-/// Ubah profil browser dari ekstensi menjadi header HTTP, lalu encode
-/// base64(JSON) agar aman melalui query string URL scheme.
-func encodeProfile(_ profile: [String: Any]) -> String? {
-    var headers: [String: String] = [:]
-    if let ua = profile["userAgent"] as? String,
-       !ua.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        headers["User-Agent"] = ua
+/// POST ke aplikasi yang sedang berjalan. Token dikirim di header, payload
+/// lengkap (termasuk cookie/referer/profil) di body — tidak pernah di URL.
+private func postAdd(_ payload: [String: Any]) -> [String: Any]? {
+    guard let body = try? JSONSerialization.data(withJSONObject: payload),
+          let endpoint = URL(string: "http://127.0.0.1:\(localPort)/add") else { return nil }
+    var req = URLRequest(url: endpoint)
+    req.httpMethod = "POST"
+    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    req.setValue(HostToken.readOrCreate(), forHTTPHeaderField: "X-Getto-Token")
+    req.httpBody = body
+    req.timeoutInterval = 3
+
+    let sema = DispatchSemaphore(value: 0)
+    var result: [String: Any]?
+    let task = URLSession.shared.dataTask(with: req) { data, response, error in
+        defer { sema.signal() }
+        guard error == nil,
+              let http = response as? HTTPURLResponse, http.statusCode == 200,
+              let data = data,
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              obj["ok"] as? Bool == true else { return }
+        result = obj
     }
-    if let acc = profile["accept"] as? String,
-       !acc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        headers["Accept"] = acc
-    }
-    if let lang = profile["acceptLanguage"] as? String,
-       !lang.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        headers["Accept-Language"] = lang
-    }
-    if let hints = profile["hints"] as? [String: String] {
-        for (k, v) in hints where !k.isEmpty && !v.isEmpty { headers[k] = v }
-    }
-    guard !headers.isEmpty,
-          let data = try? JSONSerialization.data(withJSONObject: headers) else { return nil }
-    return data.base64EncodedString()
+    task.resume()
+    // Timeout menghindari native host menggantung selamanya.
+    if sema.wait(timeout: .now() + 4) == .timedOut { task.cancel() }
+    return result
 }
 
-func handleAdd(urlString: String, cookies: String?, referer: String?, profile: [String: Any]? = nil) -> [String: Any] {
-    let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return ["ok": false, "message": "URL kosong"] }
-    // Teruskan ke aplikasi via URL scheme getto://add (bekerja walau app belum terbuka —
-    // macOS akan meluncurkan Getto yang menangani scheme tersebut).
-    // Cookies + referer + profil browser (UA & client hint asli) ikut
-    // diteruskan: cookie sesi situs hanya sah bila UA-nya sama dengan
-    // browser yang menerbitkannya (mis. `cf_clearance` Cloudflare).
+/// Fallback terakhir: URL scheme dengan HANYA parameter `url` (tanpa cookie,
+/// referer, profil — tidak boleh bocor ke LaunchServices/log sistem).
+private func openScheme(_ urlString: String) -> [String: Any] {
     var comps = URLComponents(string: "getto://add")!
-    var items = [URLQueryItem(name: "url", value: trimmed)]
-    if let c = cookies?.trimmingCharacters(in: .whitespacesAndNewlines), !c.isEmpty {
-        items.append(URLQueryItem(name: "cookies", value: c))
-    }
-    if let r = referer?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty {
-        items.append(URLQueryItem(name: "referer", value: r))
-    }
-    if let profile = profile, !profile.isEmpty,
-       let encoded = encodeProfile(profile) {
-        items.append(URLQueryItem(name: "h", value: encoded))
-    }
-    comps.queryItems = items
+    comps.queryItems = [URLQueryItem(name: "url", value: urlString)]
     guard let url = comps.url else { return ["ok": false, "message": "URL tidak valid"] }
     let workspace = NSWorkspace.shared
-    // Buka via Getto bundle id bila terinstal, fallback open default (LaunchServices route ke handler getto:)
     if let appURL = workspace.urlForApplication(withBundleIdentifier: "com.getto.app") {
         let config = NSWorkspace.OpenConfiguration()
         config.activates = false
@@ -89,29 +134,63 @@ func handleAdd(urlString: String, cookies: String?, referer: String?, profile: [
             ok = (error == nil)
             sema.signal()
         }
-        sema.wait()
-        return ok ? ["ok": true, "message": "Dikirim ke Getto"] : ["ok": false, "message": "Gagal membuka Getto"]
-    } else {
-        workspace.open(url)
-        return ["ok": true, "message": "Dikirim ke Getto"]
+        if sema.wait(timeout: .now() + 5) == .timedOut {
+            return ["ok": false, "message": "Getto tidak merespons"]
+        }
+        return ok
+            ? ["ok": true, "message": "Dikirim ke Getto", "transport": "scheme"]
+            : ["ok": false, "message": "Gagal membuka Getto"]
     }
+    workspace.open(url)
+    return ["ok": true, "message": "Dikirim ke Getto", "transport": "scheme"]
+}
+
+private func handleAdd(urlString: String, cookies: String?, referer: String?, profile: [String: Any]?) -> [String: Any] {
+    let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return ["ok": false, "message": "URL kosong"] }
+
+    var payload: [String: Any] = ["url": trimmed]
+    if let c = cookies?.trimmingCharacters(in: .whitespacesAndNewlines), !c.isEmpty {
+        payload["cookies"] = c
+    }
+    if let r = referer?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty {
+        payload["referer"] = r
+    }
+    if let profile = profile, !profile.isEmpty {
+        payload["profile"] = profile
+    }
+    if let http = postAdd(payload) { return http }
+    return openScheme(trimmed)
 }
 
 // Loop utama: baca pesan sampai EOF (Chrome menutup stdin saat extension di-unload).
-while let msg = readMessage() {
-    let action = msg["action"] as? String ?? "add"
-    if action == "ping" {
-        writeMessage(["ok": true, "message": "pong", "version": "1.0"])
+loop: while true {
+    switch readMessage() {
+    case .eof:
+        break loop
+    case .malformed:
+        // Pesan rusak dilewati; jangan sampai menghentikan host.
         continue
+    case .message(let msg):
+        let action = msg["action"] as? String ?? "add"
+        if action == "ping" {
+            writeMessage(["ok": true, "message": "pong", "version": appVersion])
+            continue
+        }
+        if action == "hello" {
+            // Ekstensi mengambil token di sini, lalu bisa POST langsung ke
+            // http://127.0.0.1:17842 dengan header X-Getto-Token.
+            writeMessage(["ok": true, "token": HostToken.readOrCreate(), "version": appVersion])
+            continue
+        }
+        if action == "add" {
+            let url = msg["url"] as? String ?? msg["pageUrl"] as? String ?? ""
+            writeMessage(handleAdd(urlString: url,
+                                   cookies: msg["cookies"] as? String,
+                                   referer: msg["referer"] as? String,
+                                   profile: msg["profile"] as? [String: Any]))
+            continue
+        }
+        writeMessage(["ok": false, "message": "Aksi tidak dikenal: \(action)"])
     }
-    if action == "add" {
-        let url = msg["url"] as? String ?? msg["pageUrl"] as? String ?? ""
-        let resp = handleAdd(urlString: url,
-                             cookies: msg["cookies"] as? String,
-                             referer: msg["referer"] as? String,
-                             profile: msg["profile"] as? [String: Any])
-        writeMessage(resp)
-        continue
-    }
-    writeMessage(["ok": false, "message": "Aksi tidak dikenal: \(action)"])
 }

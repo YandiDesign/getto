@@ -51,7 +51,6 @@
 "menu.pauseAll" = "Jeda Semua";
 "menu.resumeAll" = "Lanjutkan Semua";
 "menu.clearDone" = "Hapus yang Selesai";
-"common.download" = "Unduh";
 "add.linkPlaceholder" = "Tempel satu link per baris…";
 "add.linkLabel" = "Kolom link";
 "add.loadingPreview" = "Memuat pratinjau…";
@@ -137,6 +136,8 @@
 "settings.defCodec" = "Codec video default";
 "settings.audioFormat" = "Format audio";
 "settings.audioOnlyDefault" = "Audio saja sebagai default";
+"settings.includeVideoID" = "Tambahkan ID video di nama file";
+"settings.includeVideoID.note" = "Contoh: Judul Video [dQw4w9WgXcQ].mp4. Matikan agar nama file hanya judul.";
 "settings.updateEngine" = "Perbarui mesin yt-dlp";
 "settings.inPort" = "Port masuk";
 "settings.dlLimit" = "Batas unduh (KB/s, 0 = tanpa batas)";
@@ -189,7 +190,6 @@
 "select.count" = "%d dipilih";
 "select.all" = "Pilih Semua";
 "select.none" = "Batal Pilih";
-"common.cancel" = "Batal";
 "delete.title.single" = "Hapus unduhan ini?";
 "delete.title.multi" = "Hapus %d unduhan?";
 "delete.body.noFile" = "Tidak ada berkas unduhan di disk untuk item ini.";
@@ -198,3 +198,33 @@
 "delete.action.files.sub" = "Berkas dipindahkan ke Sampah dan dihapus dari daftar";
 "delete.action.listOnly" = "Hapus dari Daftar Saja";
 "delete.action.listOnly.sub" = "Berkas tetap disimpan di folder unduhan";
+
+// Label lokal untuk UI yang sebelumnya hardcode (a11y + toolbar + torrent)
+"sidebar.torrent" = "Torrent";
+"detail.ratio" = "Rasio";
+"menu.quickLook" = "Quick Look";
+"menu.more" = "Menu";
+"menubar.active" = "aktif";
+"common.active" = "aktif";
+"settings.dht" = "DHT";
+"a11y.pauseHint" = "Jeda unduhan ini";
+"a11y.resumeHint" = "Lanjutkan unduhan ini";
+"a11y.moreHint" = "Buka menu unduhan";
+"shutdown.confirm.title" = "Matikan komputer setelah selesai?";
+"shutdown.confirm.message" = "Komputer akan dimatikan 60 detik setelah semua unduhan selesai. Tambahkan unduhan baru untuk membatalkan.";
+"shutdown.confirm.arm" = "Aktifkan";
+
+// P1/P2 pengaturan + penjadwalan
+"settings.launchAtLogin" = "Jalankan Getto saat login";
+"settings.proxyEnable" = "Gunakan proxy (HTTP/SOCKS)";
+"settings.proxyAddress" = "Alamat proxy, cth. socks5://127.0.0.1:1080";
+"settings.proxyNote" = "Berlaku untuk unduhan baru. Kosongkan alamat untuk memakai proxy sistem.";
+"settings.resetQueue.files" = "Hapus semua + file";
+"settings.resetQueue.listOnly" = "Hapus dari daftar saja";
+"settings.resetQueue.confirm" = "Hapus seluruh antrean? Tindakan ini tidak bisa dibatalkan.";
+"schedule.title" = "Waktu mulai";
+"schedule.immediate" = "Mulai sekarang";
+"schedule.custom" = "Jadwalkan…";
+"item.speedLimit" = "Batas kecepatan (KB/s, 0 = global)";
+
+"sidebar.queued" = "Dalam Antrean";

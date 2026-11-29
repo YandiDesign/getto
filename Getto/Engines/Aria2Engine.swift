@@ -5,29 +5,84 @@ import Foundation
 /// tanpa wrapper C++ (lihat rencana). aria2c dijalankan dengan --enable-rpc pada
 /// port loopback acak + secret acak per sesi.
 final class Aria2Engine: DownloadEngine {
+    private let stateLock = NSLock()
+    private let startLock = NSLock()
     private var rpcPort: Int = 0
     private var rpcSecret: String = ""
     private var daemon: Process?
+
+    /// Single-flight startup: hanya satu task yang boleh menjalankan aria2c.
+    private var inFlightTask: Task<Void, Error>?
+    private var inFlightGeneration: UInt64 = 0
+
+    /// Opsi per gid disimpan agar bisa diterapkan ulang saat magnet handoff.
+    private let optionsLock = NSLock()
+    private var optionsByGID: [String: [String: Any]] = [:]
+    private var handoffApplied: Set<String> = []
+
     private let session = URLSession.shared
 
-    var isRunning: Bool { daemon?.isRunning ?? false }
+    var isRunning: Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return daemon?.isRunning ?? false
+    }
 
     // MARK: - Daemon lifecycle
 
     func ensureRunning(settings: AppSettings) async throws {
         if isRunning { return }
+        startLock.lock()
+        if let existing = inFlightTask {
+            startLock.unlock()
+            try await existing.value
+            return
+        }
+        let gen = inFlightGeneration + 1
+        inFlightGeneration = gen
+        let task = Task<Void, Error> { [weak self] in
+            guard let self else { throw EngineError.launchFailed("Mesin aria2 tidak tersedia.") }
+            try await self.startDaemon(settings: settings)
+        }
+        inFlightTask = task
+        startLock.unlock()
+
+        do {
+            try await task.value
+        } catch {
+            clearInFlight(generation: gen)
+            throw error
+        }
+        clearInFlight(generation: gen)
+    }
+
+    private func clearInFlight(generation: UInt64) {
+        startLock.lock()
+        if inFlightGeneration == generation {
+            inFlightTask = nil
+            inFlightGeneration = 0
+        }
+        startLock.unlock()
+    }
+
+    /// Jalankan proses, tunggu RPC benar-benar menjawab, baru publikasikan
+    /// `daemon`. Sebelum itu `isRunning` tetap false dan pemanggil lain tetap
+    /// menunggu task yang sama (tidak ada dua daemon).
+    private func startDaemon(settings: AppSettings) async throws {
+        guard (1...65535).contains(settings.torrentPort) else {
+            throw EngineError.launchFailed(NSLocalizedString("err.badTorrentPort", value: "Port torrent tidak valid (harus 1–65535).", comment: ""))
+        }
         guard let aria2 = EngineProcessManager.shared.binaryPath(named: "aria2c") else {
             throw EngineError.binaryNotFound("aria2c")
         }
-        rpcPort = 6800 + Int.random(in: 0..<2000)
-        rpcSecret = UUID().uuidString.replacingOccurrences(of: "-", with: "")
-        let sessionDir = supportDir()
+        let port = 6800 + Int.random(in: 0..<2000)
+        let secret = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let sessionDir = try supportDir()
         try FileManager.default.createDirectory(at: sessionDir, withIntermediateDirectories: true)
-        let args = [
+        var args = [
             "--enable-rpc",
             "--rpc-listen-all=false",
-            "--rpc-listen-port=\(rpcPort)",
-            "--rpc-secret=\(rpcSecret)",
+            "--rpc-listen-port=\(port)",
+            "--rpc-secret=\(secret)",
             "--dir=\(sessionDir.path)",
             "--continue=true",
             "--max-concurrent-downloads=\(max(1, settings.maxConcurrentDownloads))",
@@ -44,25 +99,108 @@ final class Aria2Engine: DownloadEngine {
             "--daemon=false",
             "--quiet=true"
         ]
-        daemon = try EngineProcessManager.shared.launch(executable: aria2, arguments: args, onLine: { line in
+        // Proxy global untuk semua unduhan aria2 (cukup di level daemon).
+        if settings.proxyEnabled {
+            let addr = settings.proxyAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !addr.isEmpty,
+               !addr.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+                args.append("--all-proxy=\(addr)")
+            }
+        }
+        let proc = try EngineProcessManager.shared.launch(executable: aria2, arguments: args, onLine: { line in
             Logger.log("aria2: \(line)")
         })
-        // Tunggu RPC siap (poll getVersion, maks ~5 dtk)
-        for _ in 0..<25 {
-            do { _ = try await rpc(method: "aria2.getVersion", params: []); return }
-            catch { try await Task.sleep(nanoseconds: 200_000_000) }
+        // Tunggu RPC siap (poll getVersion, timeout 1 dtk × 25 ≈ 5 dtk).
+        var isReady = false
+        defer {
+            if !isReady, proc.isRunning { proc.terminate() }
         }
-        throw EngineError.launchFailed("aria2c tidak merespons JSON-RPC.")
+        for _ in 0..<25 {
+            if !proc.isRunning { break }
+            do {
+                _ = try await rpcVersion(port: port, secret: secret)
+                isReady = true
+                break
+            } catch {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+        }
+        guard isReady else {
+            throw EngineError.launchFailed("aria2c tidak merespons JSON-RPC.")
+        }
+        stateLock.lock()
+        rpcPort = port
+        rpcSecret = secret
+        daemon = proc
+        stateLock.unlock()
     }
 
     func shutdown() {
-        daemon?.terminate()
+        stateLock.lock()
+        let p = daemon
         daemon = nil
+        stateLock.unlock()
+        p?.terminate()
     }
 
-    private func supportDir() -> URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("Getto/downloads", isDirectory: true)
+    private func supportDir() throws -> URL {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            throw EngineError.launchFailed(NSLocalizedString("err.noAppSupport", value: "Direktori Application Support tidak ditemukan.", comment: ""))
+        }
+        return base.appendingPathComponent("Getto/downloads", isDirectory: true)
+    }
+
+    private static func isPlausibleAria2Version(_ raw: String) -> Bool {
+        let parts = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(separator: ".", omittingEmptySubsequences: false)
+        guard (2...4).contains(parts.count),
+              let major = Int(parts[0]), (1...9).contains(major) else { return false }
+        return parts.dropFirst().allSatisfy { p in
+            guard let n = Int(String(p)) else { return false }
+            return (0...9999).contains(n)
+        }
+    }
+
+    // MARK: - Opsi per gid (magnet handoff)
+
+    private func storeOptions(_ options: [String: Any], for gid: String) {
+        optionsLock.lock(); optionsByGID[gid] = options; optionsLock.unlock()
+    }
+
+    private func clearOptions(for gid: String) {
+        optionsLock.lock()
+        optionsByGID.removeValue(forKey: gid)
+        handoffApplied.remove(gid)
+        optionsLock.unlock()
+    }
+
+    private func updateSelectedFiles(_ indexes: [Int], for gid: String) {
+        optionsLock.lock()
+        var opts = optionsByGID[gid] ?? [:]
+        opts["select-file"] = indexes.map(String.init).joined(separator: ",")
+        optionsByGID[gid] = opts
+        optionsLock.unlock()
+    }
+
+    /// aria2 memindahkan unduhan metadata magnet ke gid konten baru. Terapkan
+    /// ulang opsi yang bisa diubah (termasuk select-file) ke gid tersebut.
+    private func applyHandoffOptions(from previous: String, to gid: String) async {
+        optionsLock.lock()
+        guard !handoffApplied.contains(gid) else { optionsLock.unlock(); return }
+        let saved = optionsByGID[previous] ?? optionsByGID[gid] ?? [:]
+        handoffApplied.insert(gid)
+        if optionsByGID[gid] == nil { optionsByGID[gid] = saved }
+        optionsLock.unlock()
+        let mutable: Set<String> = ["select-file", "split", "max-connection-per-server",
+                                    "min-split-size", "header", "max-download-limit",
+                                    "max-upload-limit"]
+        let filtered = saved.filter { mutable.contains($0.key) }
+        guard !filtered.isEmpty else { return }
+        do {
+            _ = try await rpc(method: "aria2.changeOption", params: [gid, filtered])
+        } catch {
+            Logger.log("aria2: gagal terapkan opsi ke gid konten \(gid): \(error.localizedDescription)")
+        }
     }
 
     // MARK: - DownloadEngine
@@ -78,16 +216,18 @@ final class Aria2Engine: DownloadEngine {
             "continue": "true"
         ]
         // Header kustom per unduhan (Cookie/Referer browser, auth).
-        // Format aria2: array "Nama: nilai".
-        let headerLines = headers
-            .filter { !$0.key.trimmingCharacters(in: .whitespaces).isEmpty }
-            .map { "\($0.key.trimmingCharacters(in: .whitespaces)): \($0.value)" }
+        // Format aria2: array "Nama: nilai"; CR/LF dan kunci bukan token dibuang.
+        let headerLines = headers.compactMap { key, value -> String? in
+            guard let k = sanitizedHeaderKey(key) else { return nil }
+            return "\(k): \(sanitizedHeaderValue(value))"
+        }
         if !headerLines.isEmpty {
             options["header"] = headerLines
         }
         let params: [Any] = [[urlString], options]
         let result = try await rpc(method: "aria2.addUri", params: params)
         guard let gid = result as? String else { throw EngineError.rpcFailed("addUri tanpa gid") }
+        storeOptions(options, for: gid)
         return gid
     }
 
@@ -103,12 +243,14 @@ final class Aria2Engine: DownloadEngine {
             params = [[uri], options]
             let result = try await rpc(method: "aria2.addUri", params: params)
             guard let gid = result as? String else { throw EngineError.rpcFailed("addUri magnet tanpa gid") }
+            storeOptions(options, for: gid)
             return gid
         case .torrentFile(let url):
             let data = try Data(contentsOf: url)
             params = [data.base64EncodedString(), [] as [String], options]
             let result = try await rpc(method: "aria2.addTorrent", params: params)
             guard let gid = result as? String else { throw EngineError.rpcFailed("addTorrent tanpa gid") }
+            storeOptions(options, for: gid)
             return gid
         }
     }
@@ -122,19 +264,30 @@ final class Aria2Engine: DownloadEngine {
     }
 
     func cancel(engineId: String) async throws {
-        _ = try await rpc(method: "aria2.remove", params: [engineId])
+        do {
+            _ = try await rpc(method: "aria2.remove", params: [engineId])
+        } catch {
+            try? await rpc(method: "aria2.removeDownloadResult", params: [engineId])
+            clearOptions(for: engineId)
+            throw error
+        }
+        // Bersihkan entri hasil yang tersisa di aria2 setelah remove.
+        try? await rpc(method: "aria2.removeDownloadResult", params: [engineId])
+        clearOptions(for: engineId)
     }
 
     func status(engineId: String) async throws -> EngineStatus? {
         let keys = ["gid", "status", "totalLength", "completedLength", "downloadSpeed",
                     "uploadSpeed", "eta", "numSeeders", "connections", "errorMessage",
-                    "bittorrent", "followedBy", "files"]
+                    "bittorrent", "followedBy", "files", "uploadLength", "downloadLength"]
         let result = try await rpc(method: "aria2.tellStatus", params: [engineId, keys])
         guard let dict = result as? [String: Any] else { return nil }
         let total = Int64(dict["totalLength"] as? String ?? "0") ?? 0
         let done = Int64(dict["completedLength"] as? String ?? "0") ?? 0
         let speed = Int64(dict["downloadSpeed"] as? String ?? "0") ?? 0
         let up = Int64(dict["uploadSpeed"] as? String ?? "0") ?? 0
+        let uploadLength = Int64(dict["uploadLength"] as? String ?? "0") ?? 0
+        let downloadLength = Int64(dict["downloadLength"] as? String ?? "0") ?? 0
         let etaRaw = dict["eta"]
         let eta: Int64
         if let e = etaRaw as? String { eta = Int64(e) ?? 0 } else if let e = etaRaw as? Int { eta = Int64(e) } else { eta = 0 }
@@ -145,6 +298,9 @@ final class Aria2Engine: DownloadEngine {
         // Magnet: aria2 menandai unduhan metadata sebagai `complete` lalu
         // memindahkan isi ke gid baru — `followedBy` berisi gid tersebut.
         let follows = (dict["followedBy"] as? [Any])?.compactMap { $0 as? String }.first
+        if let next = follows, next != engineId {
+            await applyHandoffOptions(from: engineId, to: next)
+        }
         let paths = (dict["files"] as? [[String: Any]])?
             .compactMap { $0["path"] as? String } ?? []
         let mode = (dict["bittorrent"] as? [String: Any])?["mode"] as? String
@@ -155,7 +311,9 @@ final class Aria2Engine: DownloadEngine {
             errorMessage: (errMsg?.isEmpty == false) ? errMsg : nil,
             followsGid: follows,
             filePaths: paths,
-            isMultiFileTorrent: (mode == "multi")
+            isMultiFileTorrent: (mode == "multi"),
+            uploadLength: uploadLength,
+            downloadLength: downloadLength
         )
     }
 
@@ -175,6 +333,13 @@ final class Aria2Engine: DownloadEngine {
 
     func setSelectedFiles(engineId: String, indexes: [Int]) async throws {
         _ = try await rpc(method: "aria2.changeOption", params: [engineId, ["select-file": indexes.map(String.init).joined(separator: ",")]])
+        updateSelectedFiles(indexes, for: engineId)
+    }
+
+    /// Batas kecepatan per unduhan (0 = pakai batas global).
+    func setSpeedLimit(engineId: String, kbps: Int) async throws {
+        _ = try await rpc(method: "aria2.changeOption",
+                          params: [engineId, ["max-download-limit": kbps > 0 ? "\(kbps)K" : "0"]])
     }
 
     /// Ubah batas kecepatan global (0 = tanpa batas). Dipakai slow mode (1 KB/s).
@@ -184,29 +349,61 @@ final class Aria2Engine: DownloadEngine {
 
     // MARK: - JSON-RPC
 
-    private func rpc(method: String, params: [Any]) async throws -> Any? {
-        let url = URL(string: "http://127.0.0.1:\(rpcPort)/jsonrpc")!
+    /// `timeout` 1 dtk dipakai saat polling startup; RPC normal memakai 30 dtk.
+    /// Balasan harus membawa id yang sama dengan permintaan — listener asing
+    /// pada port yang ditebak tidak diterima sebagai aria2.
+    private func rpc(method: String,
+                     params: [Any],
+                     timeout: TimeInterval = 30,
+                     port portOverride: Int? = nil,
+                     secret secretOverride: String? = nil) async throws -> Any? {
+        stateLock.lock()
+        let port = portOverride ?? rpcPort
+        let secret = secretOverride ?? rpcSecret
+        stateLock.unlock()
+        guard port > 0 else { throw EngineError.rpcFailed("aria2 belum siap.") }
+        guard let url = URL(string: "http://127.0.0.1:\(port)/jsonrpc") else {
+            throw EngineError.rpcFailed("URL RPC tidak valid.")
+        }
         var req = URLRequest(url: url)
+        req.timeoutInterval = timeout
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let requestID = UUID().uuidString
         let body: [String: Any] = [
-            "jsonrpc": "2.0", "id": UUID().uuidString,
+            "jsonrpc": "2.0", "id": requestID,
             "method": method,
-            "params": ["token:\(rpcSecret)"] + params
+            "params": ["token:\(secret)"] + params
         ]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         do {
             let (data, _) = try await session.data(for: req)
-            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-            if let err = json?["error"] as? [String: Any] {
+            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw EngineError.rpcFailed("Respons RPC bukan objek JSON.")
+            }
+            guard (json["id"] as? String) == requestID else {
+                throw EngineError.rpcFailed("ID respons RPC tidak cocok.")
+            }
+            if let err = json["error"] as? [String: Any] {
                 throw EngineError.rpcFailed("\(err["message"] ?? err)")
             }
-            return json?["result"]
+            return json["result"]
         } catch let e as EngineError {
             throw e
         } catch {
             throw EngineError.rpcFailed(error.localizedDescription)
         }
+    }
+
+    private func rpcVersion(port: Int, secret: String) async throws -> String {
+        guard let dict = try await rpc(method: "aria2.getVersion", params: [],
+                                       timeout: 1.0, port: port, secret: secret) as? [String: Any],
+              let version = dict["version"] as? String,
+              dict["features"] is [Any],
+              Self.isPlausibleAria2Version(version) else {
+            throw EngineError.rpcFailed("Respons getVersion tidak dikenali.")
+        }
+        return version
     }
 
     enum TorrentSource {

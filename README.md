@@ -62,6 +62,10 @@ terunduh**, dengan tampilan dan perilaku khas aplikasi bawaan Apple.
 - Dukungan header kustom, cookie, dan basic auth (bagian *Lanjutan*) untuk
   link yang butuh login.
 - Deteksi file duplikat: timpa, ganti nama otomatis, atau lewati.
+- **Jadwal mulai unduhan** dan **batas kecepatan per item** di sheet Tambah →
+  *Lanjutan* (tidak mengubah batas global).
+- Filter sidebar **Dalam Antrean** (queued) untuk melihat unduhan yang menunggu
+  giliran.
 
 ### 2. Download video & audio (YouTube, TikTok, Instagram, X, Facebook, Vimeo, …)
 - Mesin ekstraksi **yt-dlp** + **ffmpeg** dibundel di dalam aplikasi
@@ -73,6 +77,8 @@ terunduh**, dengan tampilan dan perilaku khas aplikasi bawaan Apple.
   di-Quick Look di Mac Intel (kualitas Best/4K YouTube umumnya AV1).
 - Playlist/kanal, subtitle (embed atau `.srt` terpisah), embed
   thumbnail & metadata.
+- Opsi media (kualitas/format/codec/audio) **per-unduhan** kini tidak lagi
+  mengubah default global.
 - Tombol **Perbarui mesin yt-dlp** di Pengaturan (situs video sering berubah;
   tanpa perlu update aplikasi).
 
@@ -114,6 +120,9 @@ terunduh**, dengan tampilan dan perilaku khas aplikasi bawaan Apple.
   (sistem/terang/gelap), VoiceOver dan navigasi keyboard penuh.
 - **Dua bahasa**: Indonesia & Inggris — mengikuti sistem, atau dikunci di
   Pengaturan → Umum → Bahasa.
+- **Jalankan saat login** memakai `SMAppService` (Pengaturan → Umum).
+- **App Intents / Shortcuts**: *Add Download with Getto*, *Pause All Downloads*,
+  *Resume All Downloads*, *Toggle Slow Mode*. Juga tersedia di Spotlight.
 
 ---
 
@@ -139,7 +148,7 @@ terunduh**, dengan tampilan dan perilaku khas aplikasi bawaan Apple.
 
 | Area | Isi |
 |---|---|
-| Sidebar | Semua Unduhan, Sedang Berjalan, Selesai, Torrent, Video & Audio, Gagal + Kategori (Dokumen, Arsip, Gambar, Musik, Video, Aplikasi). Angka = jumlah item. |
+| Sidebar | Semua Unduhan, **Dalam Antrean**, Sedang Berjalan, Selesai, Torrent, Video & Audio, Gagal + Kategori (Dokumen, Arsip, Gambar, Musik, Video, Aplikasi). Angka = jumlah item. |
 | Tengah | Kolom cari, judul + ringkasan, toggle daftar/grid + tombol pilih, kartu unduhan (pause/resume sekali klik, menu `…` di tepi), dan baris aksi bawah saat mode pilih aktif. |
 | Kanan | Toolbar (+, tempel-cepat, mode lambat, shutdown otomatis, pengaturan, tampilan), panel info item terpilih, atau tampilan awal (ikon, tombol Tempel Link, kartu kecepatan live + grafik). |
 
@@ -149,13 +158,13 @@ terunduh**, dengan tampilan dan perilaku khas aplikasi bawaan Apple.
 
 | Tab | Isi |
 |---|---|
-| Umum | Folder unduhan, tampilan, **bahasa**, notifikasi selesai/gagal, **shutdown otomatis**, catatan privasi. |
-| Unduhan | Unduhan bersamaan, segmen per file, batas kecepatan global, perilaku duplikat. |
-| Video | Kualitas/format/codec/audio default, perbarui yt-dlp. |
+| Umum | Folder unduhan, tampilan, **bahasa**, notifikasi selesai/gagal, **shutdown otomatis**, **jalankan saat login** (`SMAppService`), catatan privasi. |
+| Unduhan | Unduhan bersamaan, segmen per file, batas kecepatan global (bisa dioverride per item di sheet Tambah → Lanjutan), jadwal mulai, perilaku duplikat. |
+| Video | Kualitas/format/codec/audio default, audio saja, **ID video di nama file (opsional)**, perbarui yt-dlp. |
 | Torrent | Port, batas unduh/unggah, DHT, PEX, enkripsi, rasio seeding, handler magnet/`.torrent`. |
-| Jaringan | Cookie, username/password basic auth. |
+| Jaringan | Cookie, username/password basic auth, **proxy HTTP/SOCKS**. |
 | Browser | Status ekstensi, ID ekstensi, pasang integrasi, buka folder ekstensi. |
-| Lanjutan | Tampilkan log, reset antrean, info keamanan bundle. |
+| Lanjutan | Tampilkan log (diredaksi), **reset antrean** (hapus semua dengan konfirmasi), info keamanan bundle. |
 
 ---
 
@@ -166,20 +175,32 @@ terunduh**, dengan tampilan dan perilaku khas aplikasi bawaan Apple.
 2. Klik ikon puzzle 🧩 → pin 📌 Getto. Salin **ID ekstensi**.
 3. Getto → **Pengaturan (`⌘,`) → Browser** → tempel ID → **Pasang integrasi**
    (status harus *Terpasang*).
-4. Uji: klik ikon Getto → **"Terhubung ke Getto ✓"** → klik kanan link →
-   **Download dengan Getto**.
-
-Tanpa native messaging, pengiriman tetap jalan via URL scheme
-`getto://add?url=<encoded-url>`. Kalau error: `forbidden` berarti ID salah
-(ulangi langkah 3); `not found` berarti klik Pasang integrasi lagi, dan ulangi
-setiap aplikasi pindah folder.
+4. Uji: klik ikon Getto → kartu status harus **"Terhubung ke Getto ✓"**
+   (dengan versi dan transport `native + HTTP`) → klik kanan link →
+   **Download dengan Getto**. Kalau belum terhubung, kartu menampilkan
+   alasannya dan pengiriman jatuh ke URL scheme.
 
 Urutan jalur pengiriman ekstensi (otomatis, tercatat di Log popup):
-native messaging → HTTP lokal `127.0.0.1:17842` (perlu app berjalan;
-tanpa dialog, tanpa manifest) → URL scheme (selalu memicu dialog "open
-with" — itu keamanan browser). Kalau popup menampilkan dialog terus,
-berarti dua jalur pertama gagal — buka Log di popup, salin, dan periksa
-baris `native-error`/`http-error`.
+`hello` via native messaging → `token` disimpan di `chrome.storage.local` →
+HTTP POST `127.0.0.1:17842/add` dengan header `X-Getto-Token` (app harus
+berjalan; tanpa dialog, tanpa manifest). Tanpa token, HTTP **dilewati** dan
+ekstensi membuka `getto://add?url=<encoded-url>` — **cookie, User-Agent, dan
+client hint sengaja TIDAK dikirim**; popup menampilkan peringatan ini. URL
+scheme selalu memicu dialog "open with" — itu keamanan browser, tidak bisa
+dimatikan dari kode. Baca Log di popup (`hello-error`, `token-missing`,
+`http-error`, `fallback-used`) bila status tidak hijau.
+
+### Takeover unduhan & aturan situs
+
+Pengambilalihan unduhan besar (≥ 50 MB atau zip/dmg/pkg/iso/mp4) hanya
+membatalkan unduhan Chrome **setelah Getto memberi ack positif**. Kalau
+pengiriman gagal atau cuma sampai ke URL scheme, unduhan Chrome dibiarkan
+utuh dan kejadiannya dicatat di Log.
+
+Pengaturan (⚙ di popup) → **Tanya dulu sebelum alihkan** memunculkan
+notifikasi konfirmasi; sampai kamu setuju, Chrome tetap mengunduh. **Aturan
+situs** berisi `Izinkan` (selalu alihkan) atau `Jangan alihkan` (selalu
+biarkan Chrome, mengalahkan opsi tanya).
 
 ### Cookie & login otomatis
 
@@ -199,10 +220,16 @@ Kalau pemunduh memakai UA generik, situs membalas *“Access denied”* /
 *“you may need login/cookies”* walau cookie sudah benar.
 
 Karena itu ekstensi mengirim profil browser aslinya bersama cookie:
-`User-Agent`, `Accept`, `Accept-Language`, dan `Sec-CH-UA` /
-`Sec-CH-UA-Mobile` / `Sec-CH-UA-Platform`. Semuanya diteruskan apa adanya ke
-aria2 dan yt-dlp per-item. Tautan yang butuh login tidak perlu UA generik —
-link yang sama bisa gagal di browser dan sukses di Getto (atau sebaliknya).
+`User-Agent`, `Accept`, `Accept-Language`, dan — **bila browser
+menyediakannya di konteks popup/content script** — `Sec-CH-UA` /
+`Sec-CH-UA-Mobile` / `Sec-CH-UA-Platform`. Service worker MV3 tidak bisa
+diandalkan memiliki `navigator.userAgentData`, jadi client hint dikumpulkan
+di popup/content lalu disimpan ke storage untuk diteruskan ke background.
+Header yang tidak tersedia **tidak dikirim** dan popup hanya menampilkan
+"+ N client hint ✓" bila benar-benar ikut. Semuanya diteruskan apa adanya ke
+aria2 dan yt-dlp per-item (kecuali jalur URL scheme, yang hanya membawa URL).
+Tautan yang butuh login tidak perlu UA generik — link yang sama bisa gagal di
+browser dan sukses di Getto (atau sebaliknya).
 
 Kalau muncul “Situs memverifikasi browser (Cloudflare)”: buka tautan itu di
 browser sampai verifikasi selesai, lalu kirim ulang dari browser (klik kanan →
@@ -319,6 +346,12 @@ scripts/          # fetch-binaries.sh, build.sh, make-dmg.sh
   subtitle, limit-rate, embed metadata).
 - State JSON di `~/Library/Application Support/Getto/` (antrean pulih
   setelah restart); debug via menu Bantuan → Tampilkan Log.
+- Keamanan: HTTP server hanya di **loopback** `127.0.0.1:17842` dan
+  dilindungi token dari native messaging (header `X-Getto-Token`); rahasia
+  disimpan di **Keychain**; log otomatis **diredaksi**.
+- Unit test: `GettoTests/GettoCoreTests.swift` memakai `@testable import Getto`.
+  Jalankan lewat `xcodebuild -project Getto.xcodeproj -scheme GettoTests
+  -configuration Debug test` (atau `⌘U` di Xcode).
 - Lihat rencana awal di `prompt.md`.
 
 ---

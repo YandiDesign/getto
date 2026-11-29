@@ -18,6 +18,9 @@ ln -s /Applications "$STAGE/Applications"
 # sebagai resource di dalam Getto.app; dokumentasi penuh di root DMG supaya
 # selalu terlihat meski .app tidak dibuka.
 cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_NOTICES.md" "$STAGE/"
+# THIRD_PARTY_NOTICES.md §3 mewajibkan folder licenses/ ikut didistribusikan.
+mkdir -p "$STAGE/licenses"
+cp -R "$ROOT/Getto/Resources/licenses/." "$STAGE/licenses/"
 mkdir -p "$STAGE/Source"
 {
   echo "Getto — Corresponding Source untuk binary berlisensi GPL"
@@ -28,7 +31,7 @@ mkdir -p "$STAGE/Source"
   echo
   echo "  aria2 1.37.0   https://github.com/aria2/aria2/releases/tag/release-1.37.0"
   echo "  ffmpeg 6.1     https://ffmpeg.org/releases/ffmpeg-6.1.tar.xz"
-  echo "  ffmpeg 8.0     https://ffmpeg.org/releases/  (tag 8.0)"
+  echo "  ffmpeg 9.1     https://ffmpeg.org/releases/  (tag 9.1; arm64 statis)"
   echo "  yt-dlp         https://github.com/yt-dlp/yt-dlp/tree/2026.08.19"
   echo "  dylib lain     conda-forge channel, subdir osx-64 / osx-arm64"
   echo

@@ -18,9 +18,13 @@ struct AddDownloadSheet: View {
     @State private var previewTask: Task<Void, Never>?
     @State private var mediaOptions = MediaOptions()
     @State private var subtitleLangs = ""
+    @State private var scheduleEnabled = false
+    @State private var scheduledDate = Date().addingTimeInterval(3600)
+    @State private var speedLimit: Int = 0
 
     var body: some View {
-        VStack(spacing: 12) {
+        ScrollView {
+            VStack(spacing: 12) {
             Text(NSLocalizedString("add.title", value: "Tambah Unduhan", comment: ""))
                 .font(.system(size: 16, weight: .bold, design: .rounded))
 
@@ -141,6 +145,16 @@ struct AddDownloadSheet: View {
                     TextField(NSLocalizedString("add.username", value: "Username", comment: ""), text: $username)
                     SecureField(NSLocalizedString("add.password", value: "Password", comment: ""), text: $password)
                 }
+                HStack {
+                    Text(NSLocalizedString("item.speedLimit", value: "Batas kecepatan (KB/s, 0 = global)", comment: ""))
+                    TextField("0", value: $speedLimit, formatter: NumberFormatter())
+                        .frame(width: 80)
+                }
+                Toggle(NSLocalizedString("schedule.custom", value: "Jadwalkan…", comment: ""), isOn: $scheduleEnabled)
+                if scheduleEnabled {
+                    DatePicker(NSLocalizedString("schedule.title", value: "Waktu mulai", comment: ""),
+                               selection: $scheduledDate, displayedComponents: [.date, .hourAndMinute])
+                }
             }
             .font(.callout)
 
@@ -160,12 +174,12 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
                             in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                         )
                 }
-                .noFocusRing()
                 .buttonStyle(.plain)
                 .noFocusRing()
                 .keyboardShortcut(.defaultAction)
                 .disabled(linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .accessibilityLabel(NSLocalizedString("common.download", value: "Unduh", comment: ""))
+            }
             }
         }
         .padding(20)
@@ -178,6 +192,10 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
                 detectVideo()
             }
         }
+        // Esc menutup sheet walau fokus ada di TextEditor/Picker.
+        .onExitCommand { dismiss() }
+        // Jangan biarkan pratinjau yt-dlp berjalan setelah sheet ditutup.
+        .onDisappear { previewTask?.cancel() }
     }
 
     private func optionRow<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
@@ -238,23 +256,25 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
             let cred = Data("\(username):\(password)".utf8).base64EncodedString()
             headers["Authorization"] = "Basic \(cred)"
         }
-        // Terapkan opsi media ke default untuk unduhan video kali ini
-        if isVideoLink {
-            queue.settings.defaultQuality = mediaOptions.quality
-            queue.settings.defaultContainer = mediaOptions.container
-            queue.settings.defaultVideoCodec = mediaOptions.videoCodec
-            queue.settings.defaultAudioFormat = mediaOptions.audioFormat
-            queue.settings.defaultAudioOnly = mediaOptions.audioOnly
-            queue.settings.defaultSubtitleLangs = subtitleLangs
-                .components(separatedBy: ",")
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-                .filter { !$0.isEmpty }
-            queue.settings.defaultEmbedSubtitle = mediaOptions.embedSubtitle
-        }
+        var perItemOptions = mediaOptions
+        perItemOptions.subtitleLangs = subtitleLangs
+            .components(separatedBy: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
         let created = queue.addLinks(linkText, headers: headers)
+        // Opsi ini hanya untuk unduhan kali ini — default global tidak diubah.
+        if isVideoLink {
+            queue.applyMediaOptions(ids: created.map { $0.id }, options: perItemOptions)
+        }
+        if scheduleEnabled {
+            queue.schedule(created, at: scheduledDate)
+        }
+        if speedLimit > 0 {
+            queue.setSpeedLimit(created, kbps: speedLimit)
+        }
         // Ganti nama placeholder ("watch.mp4") dengan judul asli pratinjau — hanya untuk item baru.
         if let info = preview, let first = created.first(where: { $0.status == .queued }) {
-            let ext = mediaOptions.audioOnly ? mediaOptions.audioFormat.rawValue : mediaOptions.container.rawValue
+            let ext = perItemOptions.audioOnly ? perItemOptions.audioFormat.rawValue : perItemOptions.container.rawValue
             queue.applyMediaTitle(id: first.id, title: info.title, ext: ext)
         }
         dismiss()
@@ -300,5 +320,6 @@ struct TorrentFilePickerSheet: View {
         }
         .padding()
         .frame(minWidth: 480, minHeight: 340)
+        .onExitCommand { dismiss() }
     }
 }

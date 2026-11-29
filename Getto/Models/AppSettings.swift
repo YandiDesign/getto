@@ -4,6 +4,15 @@ struct AppSettings: Codable {
     // Umum
     var downloadDirectory: String = (NSSearchPathForDirectoriesInDomains(.downloadsDirectory, .userDomainMask, true).first ?? NSHomeDirectory() + "/Downloads")
     var launchAtLoginNote: Bool = false
+    /// Jalankan Getto otomatis saat login (SMAppService, macOS 13+).
+    var launchAtLogin: Bool = false
+    /// Buka tautan magnet/`.torrent` dari aplikasi lain (diterapkan di handler URL).
+    var handleMagnetLinksEnabled: Bool = true
+    var handleTorrentFilesEnabled: Bool = true
+    /// Proxy opsional untuk aria2 & yt-dlp, cth. `http://127.0.0.1:7890`
+    /// atau `socks5://127.0.0.1:1080`. Kosong = langsung.
+    var proxyEnabled: Bool = false
+    var proxyAddress: String = ""
     var showFirstRunNotice: Bool = true
     var notifyCompleted: Bool = true
     var notifyFailed: Bool = true
@@ -27,6 +36,9 @@ struct AppSettings: Codable {
     var defaultAudioOnly: Bool = false
     var defaultSubtitleLangs: [String] = []
     var defaultEmbedSubtitle: Bool = false
+    /// Tambahkan "[videoID]" di akhir nama file video. Default mati agar nama
+    /// file bersih (hanya judul). Nyalakan bila butuh pembeda unik.
+    var includeVideoIDInFilename: Bool = false
     // Torrent
     var torrentPort: Int = 6881
     var torrentDownloadLimitKBps: Int = 0
@@ -54,6 +66,11 @@ struct AppSettings: Codable {
         let d = AppSettings.default
         downloadDirectory = try c.decodeIfPresent(String.self, forKey: .downloadDirectory) ?? d.downloadDirectory
         launchAtLoginNote = try c.decodeIfPresent(Bool.self, forKey: .launchAtLoginNote) ?? d.launchAtLoginNote
+        launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? d.launchAtLogin
+        handleMagnetLinksEnabled = try c.decodeIfPresent(Bool.self, forKey: .handleMagnetLinksEnabled) ?? d.handleMagnetLinksEnabled
+        handleTorrentFilesEnabled = try c.decodeIfPresent(Bool.self, forKey: .handleTorrentFilesEnabled) ?? d.handleTorrentFilesEnabled
+        proxyEnabled = try c.decodeIfPresent(Bool.self, forKey: .proxyEnabled) ?? d.proxyEnabled
+        proxyAddress = try c.decodeIfPresent(String.self, forKey: .proxyAddress) ?? d.proxyAddress
         showFirstRunNotice = try c.decodeIfPresent(Bool.self, forKey: .showFirstRunNotice) ?? d.showFirstRunNotice
         notifyCompleted = try c.decodeIfPresent(Bool.self, forKey: .notifyCompleted) ?? d.notifyCompleted
         notifyFailed = try c.decodeIfPresent(Bool.self, forKey: .notifyFailed) ?? d.notifyFailed
@@ -71,6 +88,7 @@ struct AppSettings: Codable {
         defaultAudioOnly = try c.decodeIfPresent(Bool.self, forKey: .defaultAudioOnly) ?? d.defaultAudioOnly
         defaultSubtitleLangs = try c.decodeIfPresent([String].self, forKey: .defaultSubtitleLangs) ?? d.defaultSubtitleLangs
         defaultEmbedSubtitle = try c.decodeIfPresent(Bool.self, forKey: .defaultEmbedSubtitle) ?? d.defaultEmbedSubtitle
+        includeVideoIDInFilename = try c.decodeIfPresent(Bool.self, forKey: .includeVideoIDInFilename) ?? d.includeVideoIDInFilename
         torrentPort = try c.decodeIfPresent(Int.self, forKey: .torrentPort) ?? d.torrentPort
         torrentDownloadLimitKBps = try c.decodeIfPresent(Int.self, forKey: .torrentDownloadLimitKBps) ?? d.torrentDownloadLimitKBps
         torrentUploadLimitKBps = try c.decodeIfPresent(Int.self, forKey: .torrentUploadLimitKBps) ?? d.torrentUploadLimitKBps

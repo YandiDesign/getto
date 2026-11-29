@@ -10,39 +10,88 @@ final class MediaEngine {
     var ytDlpURL: URL? { EngineProcessManager.shared.binaryPath(named: "yt-dlp") }
     var ffmpegURL: URL? { EngineProcessManager.shared.binaryPath(named: "ffmpeg") }
 
+    // MARK: - Opsi bersama (keamanan argv)
+
+    /// Header/cookie divalidasi dulu: kunci harus token RFC, nilai tidak boleh
+    /// mengandung CR/LF. URL selalu divalidasi dan didahului `--` di semua
+    /// call site agar tidak bisa dibaca yt-dlp sebagai opsi (mis. `--exec=`).
+    private static func authArguments(headers: [String: String], cookiesFromBrowser: String) -> [String] {
+        var args: [String] = []
+        for line in safeHeaderLines(headers) {
+            args += ["--add-headers", line]
+        }
+        let cookie = cookiesFromBrowser.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cookie.isEmpty,
+           !cookie.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+            args += ["--cookies-from-browser", cookie]
+        }
+        return args
+    }
+
+    /// Proxy diteruskan sebagai dua token argv terpisah; tolak karakter kontrol.
+    private static func proxyArguments(_ proxy: String?) -> [String] {
+        guard let p = proxy?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !p.isEmpty,
+              !p.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else { return [] }
+        return ["--proxy", p]
+    }
+
+    /// Ambil objek JSON terakhir yang benar-benar valid; baris log/progres
+    /// lain diabaikan (yt-dlp kadang mencetak warning sebelum dump-json).
+    private static func lastJSONObject(in text: String) -> [String: Any]? {
+        for line in text.components(separatedBy: .newlines).reversed() {
+            let t = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard t.hasPrefix("{"), t.hasSuffix("}"),
+                  let data = t.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+            return obj
+        }
+        return nil
+    }
+
     // MARK: - Pratinjau
 
-    func fetchPreview(urlString: String) async throws -> MediaInfo {
+    func fetchPreview(urlString: String,
+                      headers: [String: String] = [:],
+                      cookiesFromBrowser: String = "",
+                      proxy: String? = nil) async throws -> MediaInfo {
         guard let ytDlp = ytDlpURL else { throw EngineError.binaryNotFound("yt-dlp") }
+        let safeURL = try validatedHTTPURLString(urlString)
         let (out, code) = try await EngineProcessManager.shared.runOnce(
             executable: ytDlp,
             // Fail-fast: jangan retry berlama-lama untuk pratinjau sheet.
             arguments: ["--dump-json", "--no-playlist", "--no-warnings",
-                        "--socket-timeout", "15", "--retries", "2", "--extractor-retries", "2",
-                        urlString],
+                        "--socket-timeout", "15", "--retries", "2", "--extractor-retries", "2"]
+                + Self.authArguments(headers: headers, cookiesFromBrowser: cookiesFromBrowser)
+                + Self.proxyArguments(proxy)
+                + ["--", safeURL],
             timeout: 45
         )
-        guard code == 0, let data = out.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard code == 0, let json = Self.lastJSONObject(in: out) else {
             throw EngineError.userFriendly(friendlyErrorMessage(out.isEmpty ? "Gagal membaca info video." : out))
         }
         return MediaInfo(
             videoId: json["id"] as? String ?? UUID().uuidString,
-            title: json["title"] as? String ?? urlString,
+            title: json["title"] as? String ?? safeURL,
             channel: json["channel"] as? String ?? json["uploader"] as? String,
             durationSeconds: (json["duration"] as? Int).map(Int64.init) ?? (json["duration"] as? Double).map(Int64.init),
             thumbnailURL: json["thumbnail"] as? String,
             extractor: json["extractor"] as? String,
-            webpageURL: json["webpage_url"] as? String ?? urlString
+            webpageURL: json["webpage_url"] as? String ?? safeURL
         )
     }
 
     /// Daftar entri playlist/kanal (batasi 200 agar UI tetap ringan).
-    func fetchPlaylistEntries(urlString: String) async throws -> [MediaInfo] {
+    func fetchPlaylistEntries(urlString: String,
+                              headers: [String: String] = [:],
+                              cookiesFromBrowser: String = "") async throws -> [MediaInfo] {
         guard let ytDlp = ytDlpURL else { throw EngineError.binaryNotFound("yt-dlp") }
+        let safeURL = try validatedHTTPURLString(urlString)
         let (out, code) = try await EngineProcessManager.shared.runOnce(
             executable: ytDlp,
-            arguments: ["--flat-playlist", "--dump-json", "--no-warnings", urlString],
+            arguments: ["--flat-playlist", "--dump-json", "--no-warnings"]
+                + Self.authArguments(headers: headers, cookiesFromBrowser: cookiesFromBrowser)
+                + ["--", safeURL],
             timeout: 120
         )
         guard code == 0 else { throw EngineError.userFriendly(friendlyErrorMessage(out)) }
@@ -73,23 +122,20 @@ final class MediaEngine {
         options: MediaOptions,
         destinationDirectory: String,
         subtitleLangs: [String] = [],
+        includeVideoIDInFilename: Bool = false,
         limitRateKBps: Int? = nil,
         headers: [String: String] = [:],
         cookiesFromBrowser: String = "",
+        proxy: String? = nil,
         processHandler: ((Process) -> Void)? = nil,
         onProgress: @escaping (_ downloaded: Int64, _ total: Int64, _ speed: Int64, _ phase: String) -> Void
     ) async throws -> URL {
         guard let ytDlp = ytDlpURL else { throw EngineError.binaryNotFound("yt-dlp") }
+        let safeURL = try validatedHTTPURLString(urlString)
         var args: [String] = ["--no-playlist", "--no-warnings", "--newline", "--progress"]
-        // Header kustom per unduhan (Cookie/Referer browser, auth).
-        for (key, value) in headers where !key.trimmingCharacters(in: .whitespaces).isEmpty {
-            args += ["--add-headers", "\(key.trimmingCharacters(in: .whitespaces)): \(value)"]
-        }
-        // Cookie langsung dari browser (untuk link tempel manual).
-        // Butuh akses keychain sekali saat pertama dipakai.
-        if !cookiesFromBrowser.isEmpty {
-            args += ["--cookies-from-browser", cookiesFromBrowser]
-        }
+        // Header kustom per unduhan (Cookie/Referer browser, auth) — sudah disanitasi.
+        args += Self.authArguments(headers: headers, cookiesFromBrowser: cookiesFromBrowser)
+        args += Self.proxyArguments(proxy)
         if options.audioOnly {
             args += ["--extract-audio", "--audio-format", options.audioFormat.rawValue]
         } else {
@@ -109,14 +155,43 @@ final class MediaEngine {
         if let limit = limitRateKBps, limit > 0 {
             args += ["--limit-rate", "\(limit)K"]
         }
-        args += ["--output", (destinationDirectory as NSString).appendingPathComponent("%(title)s [%(id)s].%(ext)s")]
-        args.append(urlString)
+        // Nama file: judul saja. "[id]" opsional agar nama tetap bersih.
+        let nameTemplate = includeVideoIDInFilename ? "%(title)s [%(id)s].%(ext)s" : "%(title)s.%(ext)s"
+        args += ["--output", (destinationDirectory as NSString).appendingPathComponent(nameTemplate)]
+        // Path final hasil unduhan ini (bukan "file terbaru di folder").
+        args += ["--print", "GETTO_FINAL_PATH=%(after_move:filepath)s"]
+        // URL selalu terakhir, setelah `--`, dan sudah tervalidasi.
+        args += ["--", safeURL]
 
         return try await withCheckedThrowingContinuation { cont in
+            let once = OnceGuard()
             do {
                 // Box agar aman dibaca/ditulis dari callback pipe background.
-                final class ProgressState { var base: Int64 = 0; var total: Int64 = 0; var errors: [String] = [] }
+                final class ProgressState {
+                    var base: Int64 = 0
+                    var total: Int64 = 0
+                    var errors: [String] = []
+                    var printedPath: String?
+                    var destinationPath: String?
+                }
                 let state = ProgressState()
+                func resultFileURL(from path: String) -> URL? {
+                    if path.hasPrefix("file://"), let u = URL(string: path) { return u }
+                    guard path.hasPrefix("/") || path.hasPrefix("~") else { return nil }
+                    return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+                }
+                func exactResultFile() -> URL? {
+                    let fm = FileManager.default
+                    if let p = state.printedPath, let u = resultFileURL(from: p), fm.fileExists(atPath: u.path) {
+                        return u
+                    }
+                    let tempExts: Set<String> = ["part", "ytdl", "temp", "tmp"]
+                    if let p = state.destinationPath, let u = resultFileURL(from: p),
+                       !tempExts.contains(u.pathExtension.lowercased()),
+                       fm.fileExists(atPath: u.path) { return u }
+                    // Fallback terakhir: pencarian lama.
+                    return MediaEngine.newestFile(in: destinationDirectory)
+                }
                 func report(_ pct: Double, _ speed: Int64, _ phase: String) {
                     let grand = state.base + state.total
                     let done = state.base + Int64(pct * Double(max(state.total, 0)))
@@ -124,8 +199,18 @@ final class MediaEngine {
                 }
                 let proc = try EngineProcessManager.shared.launch(executable: ytDlp, arguments: args) { line in
                     let ph = { (key: String, fallback: String) in NSLocalizedString(key, value: fallback, comment: "") }
-                    // Segmen baru (video, lalu audio): kunci total segmen lama sebagai basis.
+                    // Path final dari --print after_move:filepath.
+                    let marker = "GETTO_FINAL_PATH="
+                    if line.hasPrefix(marker) {
+                        let p = String(line.dropFirst(marker.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !p.isEmpty { state.printedPath = p }
+                    }
                     if line.contains("[download] Destination:") {
+                        if let r = line.range(of: "Destination: ") {
+                            let p = String(line[r.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !p.isEmpty { state.destinationPath = p }
+                        }
+                        // Segmen baru (video, lalu audio): kunci total segmen lama sebagai basis.
                         if state.total > 0 { state.base += state.total }
                         state.total = 0
                     }
@@ -149,27 +234,28 @@ final class MediaEngine {
                 }
                 // Daftarkan proses agar pause/cancel bisa menghentikannya.
                 processHandler?(proc)
-                proc.terminationHandler = { p in
-                    if p.terminationStatus == 0 {
-                        // Cari file hasil terbaru di direktori tujuan
-                        let newest = MediaEngine.newestFile(in: destinationDirectory)
-                        if let file = newest {
-                            let grand = state.base + state.total
-                            onProgress(grand, grand, 0, NSLocalizedString("phase.done", value: "Selesai", comment: ""))
-                            cont.resume(returning: file)
+                // Pakai addTerminationHandler agar cleanup internal EngineProcessManager tetap jalan.
+                EngineProcessManager.shared.addTerminationHandler(to: proc) { p in
+                    once.fire {
+                        if p.terminationStatus == 0 {
+                            if let file = exactResultFile() {
+                                let grand = state.base + state.total
+                                onProgress(grand, grand, 0, NSLocalizedString("phase.done", value: "Selesai", comment: ""))
+                                cont.resume(returning: file)
+                            } else {
+                                cont.resume(throwing: EngineError.userFriendly(NSLocalizedString("err.noFile", value: "Unduhan selesai tetapi file hasil tidak ditemukan.", comment: "")))
+                            }
                         } else {
-                            cont.resume(throwing: EngineError.userFriendly(NSLocalizedString("err.noFile", value: "Unduhan selesai tetapi file hasil tidak ditemukan.", comment: "")))
+                            let tail = state.errors.suffix(3).joined(separator: "\n")
+                            let msg = tail.isEmpty
+                                ? NSLocalizedString("err.videoFail", value: "Unduhan video gagal. Coba kualitas lain atau perbarui mesin yt-dlp.", comment: "")
+                                : tail
+                            cont.resume(throwing: EngineError.userFriendly(friendlyErrorMessage(msg)))
                         }
-                    } else {
-                        let tail = state.errors.suffix(3).joined(separator: "\n")
-                        let msg = tail.isEmpty
-                            ? NSLocalizedString("err.videoFail", value: "Unduhan video gagal. Coba kualitas lain atau perbarui mesin yt-dlp.", comment: "")
-                            : tail
-                        cont.resume(throwing: EngineError.userFriendly(friendlyErrorMessage(msg)))
                     }
                 }
             } catch {
-                cont.resume(throwing: error)
+                once.fire { cont.resume(throwing: error) }
             }
         }
     }
