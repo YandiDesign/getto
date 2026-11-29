@@ -259,6 +259,28 @@ test("background: payload /add memuat priority angka dan gettoEnabled", async ()
   }
 });
 
+test("background: single link TIDAK mengirim kunci urls kosong", async () => {
+  resetState();
+  localStore.data["getto.token"] = "tok";
+  const r = await bg.__test.sendToGetto("https://a.example/f.mp4", { id: 1, url: "https://tab.example/" });
+  assert.equal(r.ok, true);
+  const body = addBodies()[0];
+  assert.equal(Object.prototype.hasOwnProperty.call(body, "urls"), false);
+  assert.equal(body.url, "https://a.example/f.mp4");
+});
+
+test("manifest: Chrome & Firefox hanya punya satu background solution", async () => {
+  const fs = await import("node:fs");
+  const dir = new URL("../", import.meta.url);
+  const chrome = JSON.parse(fs.readFileSync(new URL("manifest.json", dir), "utf8"));
+  const firefox = JSON.parse(fs.readFileSync(new URL("manifest-firefox.json", dir), "utf8"));
+  assert.ok(chrome.background.service_worker, "Chrome butuh service_worker");
+  assert.equal(chrome.background.scripts, undefined, "Chrome MV3 menolak background.scripts");
+  assert.ok(Array.isArray(firefox.background.scripts), "Firefox butuh background.scripts");
+  assert.equal(firefox.background.service_worker, undefined, "Firefox menolak service_worker");
+  assert.equal(chrome.key, firefox.key, "ID ekstensi harus stabil di kedua manifest");
+});
+
 test("background: srcUrl dipakai untuk konteks video/image", async () => {
   resetState();
   localStore.data["getto.token"] = "tok";

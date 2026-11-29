@@ -371,3 +371,6 @@
 "intent.short.cancelAll" = "Batalkan Semua Unduhan";
 "intent.short.speed" = "Atur Batas Kecepatan";
 "intent.short.schedule" = "Jadwalkan Unduhan";
+"settings.uiScale" = "Skala antarmuka";
+"settings.uiScaleNote" = "Mengubah ukuran teks dan kontrol. Teks dirender ulang oleh Core Text (tetap tajam), bukan di-zoom.";
+"settings.uiScaleValue" = "Skala antarmuka: %.0f%%";

@@ -205,6 +205,11 @@ final class EngineProcessManager {
         }
         if onLine != nil {
             pipe.fileHandleForReading.readabilityHandler = { handle in
+                // Hitung aktivitas pada SETIAP data yang masuk, bukan hanya
+                // baris lengkap — saat yt-dlp menggabungkan/video-metadata
+                // bisa lama tanpa newline, dan watchdog tidak boleh mengira
+                // proses macet.
+                watchdog?.noteOutput()
                 lineBuffer.append(handle.availableData, emit: emitLine)
             }
         } else {

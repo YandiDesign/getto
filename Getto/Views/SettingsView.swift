@@ -13,6 +13,7 @@ struct SettingsView: View {
     @State private var extensionID: String = NativeHostInstaller.savedExtensionID
     @AppStorage("getto.appearance") private var appearance: String = "system"
     @AppStorage("getto.language") private var language: String = "system"
+    @AppStorage("getto.uiScale") private var uiScale: Double = 1.0
     @State private var showRestartHint = false
     @State private var showResetConfirm = false
     @State private var showInlineLog = false
@@ -52,6 +53,12 @@ struct SettingsView: View {
                 Text(tr("settings.appearance.system", "Mengikuti sistem")).tag("system")
                 Text(tr("settings.appearance.light", "Terang")).tag("light")
                 Text(tr("settings.appearance.dark", "Gelap")).tag("dark")
+            }
+            Group {
+                Stepper("Skala antarmuka", value: $uiScale, in: 0.75...2.0, step: 0.05)
+                    .onChange(of: uiScale) { vm.settings.uiScale = $0 }
+                Text(tr("settings.uiScaleNote", "Ukuran teks & kontrol mengikuti skala; glyph tetap tajam."))
+                    .font(.caption).foregroundColor(.secondary)
             }
             Picker(tr("settings.language", "Bahasa"), selection: $language) {
                 Text(tr("settings.language.system", "Mengikuti sistem")).tag("system")
@@ -311,7 +318,7 @@ struct SettingsView: View {
                     Text(verbatim: Logger.recentLines().isEmpty
                          ? tr("settings.logEmpty", "Belum ada log.")
                          : Logger.recentLines())
-                        .font(.system(size: 10.5, design: .monospaced))
+                        .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }

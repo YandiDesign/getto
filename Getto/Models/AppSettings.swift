@@ -14,6 +14,9 @@ struct AppSettings: Codable {
     var proxyEnabled: Bool = false
     var proxyAddress: String = ""
     var showFirstRunNotice: Bool = true
+    /// Skala antarmuka (0.9–1.5). Mengubah ukuran font & kontrol, bukan
+    /// `scaleEffect` — jadi teks tetap dirender tajam oleh Core Text.
+    var uiScale: Double = 1.0
     /// Aksi pasca unduhan selesai.
     var autoOpenCompleted: Bool = false
     var autoUnarchiveCompleted: Bool = false
@@ -86,6 +89,7 @@ struct AppSettings: Codable {
         proxyEnabled = try c.decodeIfPresent(Bool.self, forKey: .proxyEnabled) ?? d.proxyEnabled
         proxyAddress = try c.decodeIfPresent(String.self, forKey: .proxyAddress) ?? d.proxyAddress
         showFirstRunNotice = try c.decodeIfPresent(Bool.self, forKey: .showFirstRunNotice) ?? d.showFirstRunNotice
+        uiScale = try c.decodeIfPresent(Double.self, forKey: .uiScale) ?? d.uiScale
         autoOpenCompleted = try c.decodeIfPresent(Bool.self, forKey: .autoOpenCompleted) ?? d.autoOpenCompleted
         autoUnarchiveCompleted = try c.decodeIfPresent(Bool.self, forKey: .autoUnarchiveCompleted) ?? d.autoUnarchiveCompleted
         organizeByCategory = try c.decodeIfPresent(Bool.self, forKey: .organizeByCategory) ?? d.organizeByCategory

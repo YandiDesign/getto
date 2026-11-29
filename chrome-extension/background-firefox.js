@@ -299,11 +299,15 @@ async function runHealthCheck() {
   return { ok: true, status };
 }
 
-Promise.resolve(chrome.alarms.create(HEALTH_ALARM, { periodInMinutes: HEALTH_INTERVAL_MIN }))
-  .catch((e) => logEvent("alarm-error", String((e && e.message) || e)));
-chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm && alarm.name === HEALTH_ALARM) runHealthCheck();
-});
+// Beberapa browser/Firefox mungkin tidak punya alarms — jangan biarkan
+// TypeError di module scope menggagalkan registrasi listener lainnya.
+if (chrome.alarms && chrome.alarms.create) {
+  Promise.resolve(chrome.alarms.create(HEALTH_ALARM, { periodInMinutes: HEALTH_INTERVAL_MIN }))
+    .catch((e) => logEvent("alarm-error", String((e && e.message) || e)));
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm && alarm.name === HEALTH_ALARM) runHealthCheck();
+  });
+}
 
 // ---------- jalur HTTP lokal (butuh token dari native hello) ----------
 async function httpSend(path, payload, token) {
@@ -401,11 +405,16 @@ async function checkConnection() {
   }
   try {
     const p = await httpPing(token);
+    // /ping sengaja ringan (tanpa auth) — cukup untuk versi, tapi TIDAK
+    // membuktikan /add akan diterima. Probe /status yang memakai token,
+    // Host, dan Origin yang sama dengan /add agar kartu status jujur.
+    let addViable = true;
+    try { await httpGetWithToken("/status"); } catch (e) { addViable = false; }
     return setStatus({
-      ok: true,
+      ok: addViable,
       version: version || String(p?.version || ""),
       transport: "native + HTTP",
-      error: ""
+      error: addViable ? "" : "HTTP /add tidak tersedia — periksa izin Host/token di Log"
     });
   } catch (e) {
     const err = String((e && e.message) || e);
@@ -615,7 +624,6 @@ async function sendToGetto(url, tab, passedProfile, extraUrls, downloadMeta, all
   const payload = {
     action: "add",
     url,
-    urls: extraUrls || [],
     cookies,
     referer: tab?.url || "",
     profile,
@@ -624,6 +632,9 @@ async function sendToGetto(url, tab, passedProfile, extraUrls, downloadMeta, all
     // Server menolak request tanpa flag ini; payload lama tidak pernah mengirimnya.
     gettoEnabled: true
   };
+  // Hanya sertakan `urls` bila memang ada >1 link. Server lama menganggap
+  // array kosong sebagai "daftar lengkap" dan mengabaikan `url` tunggal.
+  if (Array.isArray(extraUrls) && extraUrls.length) payload.urls = extraUrls;
   if (downloadMeta) {
     if (downloadMeta.filename) payload.filename = String(downloadMeta.filename).slice(0, 500);
     payload.fileSize = Math.max(0, Number(downloadMeta.fileSize || 0) || 0);

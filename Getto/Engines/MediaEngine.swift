@@ -172,7 +172,12 @@ final class MediaEngine {
         let nameTemplate = includeVideoIDInFilename ? "%(title)s [%(id)s].%(ext)s" : "%(title)s.%(ext)s"
         args += ["--output", (destinationDirectory as NSString).appendingPathComponent(nameTemplate)]
         // Path final hasil unduhan ini (bukan "file terbaru di folder").
-        args += ["--print", "GETTO_FINAL_PATH=%(after_move:filepath)s"]
+        // PENTING: `--print` tanpa prefix WHEN=d_video membuat yt-dlp
+        // menganggap ini "print only" dan MASUK MODE SIMULASI — tidak ada
+        // unduhan sama sekali, hanya mencetak "NA". Prefix `after_move:`
+        // wajib agar print terjadi setelah proses selesai DAN simulasi mati.
+        args += ["--print", "after_move:GETTO_FINAL_PATH=%(after_move:filepath)s"]
+        args += ["--no-simulate"]
         // URL selalu terakhir, setelah `--`, dan sudah tervalidasi.
         args += ["--", safeURL]
 
@@ -214,9 +219,11 @@ final class MediaEngine {
                     if let p = s.printedPath, let u = resultFileURL(from: p), fm.fileExists(atPath: u.path) {
                         return u
                     }
-                    // Kalau yt-dlp sudah mencetak path tapi filenya hilang,
-                    // jangan pernah mengambil file unduhan lain di folder yang sama.
-                    if s.printedPath != nil { return nil }
+                    // Kalau yt-dlp mencetak path yang BENAR-BENAR valid tapi
+                    // filenya hilang, jangan ambil file unduhan lain di folder
+                    // yang sama. Nilai sampah seperti "NA" (dari simulate)
+                    // tidak boleh memblokir fallback ke file asli.
+                    if let p = s.printedPath, resultFileURL(from: p) != nil { return nil }
                     let tempExts: Set<String> = ["part", "ytdl", "temp", "tmp"]
                     if let p = s.destinationPath, let u = resultFileURL(from: p),
                        !tempExts.contains(u.pathExtension.lowercased()),

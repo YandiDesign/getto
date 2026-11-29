@@ -459,9 +459,12 @@ final class Aria2Engine: DownloadEngine {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let requestID = UUID().uuidString
-        // `aria2.getVersion` dipakai untuk verifikasi identitas daemon dan
-        // sengaja dikirim TANPA token (aria2 mengizinkannya tanpa auth).
-        // Method lain selalu memakai token rahasia sesi ini.
+        // CATATAN: aria2 MENOLAK semua method (termasuk aria2.getVersion)
+        // dengan "Unauthorized" bila --rpc-secret aktif dan token tidak
+        // dikirim. Jadi token selalu disertakan. Port dipilih sendiri oleh
+        // kernel (freeLoopbackPort) dan identitas divalidasi dari balasan
+        // (id request + versi + features), sehingga sekadar squatter lokal
+        // tidak dianggap sebagai daemon kita.
         let rpcParams: [Any] = useToken ? ["token:\(secret)"] + params : params
         let body: [String: Any] = [
             "jsonrpc": "2.0", "id": requestID,
@@ -491,7 +494,7 @@ final class Aria2Engine: DownloadEngine {
     private func rpcVersion(port: Int, secret: String) async throws -> String {
         guard let dict = try await rpc(method: "aria2.getVersion", params: [],
                                        timeout: 1.0, port: port, secret: secret,
-                                       useToken: false) as? [String: Any],
+                                       useToken: true) as? [String: Any],
               let version = dict["version"] as? String,
               dict["features"] is [Any],
               Self.isPlausibleAria2Version(version) else {

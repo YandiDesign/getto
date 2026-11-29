@@ -142,6 +142,9 @@ struct GettoApp: App {
             .preferredColorScheme(appearanceScheme)
         }
         .windowStyle(.hiddenTitleBar)
+        // Ukuran awal yang cukup untuk tiga kolom + pratinjau; pengguna tetap
+        // bisa mengubahnya (state restoration menyimpan ukuran terakhir).
+        .defaultSize(width: 1180, height: 760)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button(NSLocalizedString("menu.add", value: "Tambah Unduhan…", comment: "")) { showAdd = true }

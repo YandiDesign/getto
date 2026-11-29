@@ -406,7 +406,11 @@ final class LocalHTTPServer {
         }
 
         if path == "/add" {
-            let candidates = (obj["urls"] as? [String]) ?? [obj["url"] as? String ?? ""]
+            // Ekstensi mengirim `urls: []` untuk satu link. Array KOSONG harus
+            // dianggap "tidak ada", kalau tidak `url` tunggal hilang dan
+            // /add membalas 400.
+            let batch = obj["urls"] as? [String] ?? []
+            let candidates = batch.isEmpty ? [obj["url"] as? String ?? ""] : batch
             let valid = candidates.filter { raw in
                 let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 return !t.isEmpty &&

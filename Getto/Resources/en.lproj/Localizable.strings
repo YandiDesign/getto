@@ -371,3 +371,6 @@
 "intent.short.cancelAll" = "Cancel All Downloads";
 "intent.short.speed" = "Set Speed Limit";
 "intent.short.schedule" = "Schedule Downloads";
+"settings.uiScale" = "Interface scale";
+"settings.uiScaleNote" = "Resizes text and controls. Text is re-rendered by Core Text (stays crisp), not zoomed.";
+"settings.uiScaleValue" = "Interface scale: %.0f%%";

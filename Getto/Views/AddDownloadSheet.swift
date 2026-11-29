@@ -195,9 +195,12 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
                 .accessibilityLabel(NSLocalizedString("common.download", value: "Unduh", comment: ""))
             }
             }
+            // Isi sheet memakai seluruh lebar ideal agar pratinjau tidak
+            // sempit/terpotong saat sheet pertama dibuka.
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(20)
-        .frame(minWidth: 540, idealWidth: 580)
+        .frame(minWidth: 560, idealWidth: 720, minHeight: 460, idealHeight: 620)
         .onAppear {
             // Teks dari quick-paste / ⌘V / menu bar lebih utama daripada clipboard.
             if !initialText.isEmpty && linkText.isEmpty {

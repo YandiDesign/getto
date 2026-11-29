@@ -1,26 +1,36 @@
 import SwiftUI
+import AppKit
 
 // MARK: - Font semantik (Dynamic Type)
 
-/// Pemetaan ukuran lama ke `Font.TextStyle` supaya teks mengikuti
-/// preferensi Dynamic Type pengguna alih-alih ukuran point tetap.
+/// Font Getto: mengikuti **Dynamic Type** sistem DAN skala UI pengguna.
+///
+/// Ukuran `size` dipakai untuk memilih gaya dasar; point size diambil dari
+/// `NSFont.preferredFont(forTextStyle:)` lalu dikalikan `getto.uiScale`.
+/// Point size dibulatkan ke bilangan bulat agar Core Text melakukan hinting
+/// pixel-aligned — teks tetap tajam (TIDAK memakai `.scaleEffect`, yang
+/// merasterisasi glyph dan membuat huruf buram).
 func gettoFont(_ size: CGFloat,
                weight: Font.Weight = .regular,
                design: Font.Design = .default) -> Font {
-    let style: Font.TextStyle
+    let style: NSFont.TextStyle
     switch size {
     case ..<11: style = .caption2
-    case ..<12: style = .caption
+    case ..<12: style = .caption1
     case ..<13: style = .footnote
     case ..<14: style = .subheadline
     case ..<16: style = .body
     case ..<19: style = .headline
     case ..<23: style = .title3
     case ..<28: style = .title2
-    case ..<36: style = .title
+    case ..<36: style = .title1
     default: style = .largeTitle
     }
-    return Font.system(style, design: design).weight(weight)
+    let raw = UserDefaults.standard.object(forKey: "getto.uiScale") as? Double ?? 1.0
+    let scale = min(2.0, max(0.75, raw))
+    let base = NSFont.preferredFont(forTextStyle: style).pointSize
+    let pt = max(9, (base * scale).rounded(.toNearestOrAwayFromZero))
+    return Font.system(size: pt, weight: weight, design: design)
 }
 
 // MARK: - Format angka (dipakai lintas view)
@@ -88,17 +98,23 @@ struct GlassCard: ViewModifier {
     var showStroke: Bool = true
 
     func body(content: Content) -> some View {
+        // Bayangan diterapkan HANYA pada latar, bukan pada `content`.
+        // `.shadow` pada view yang memuat Text menyuruh SwiftUI menggabungkan
+        // glyph ke layer translusen → teks tampak kabur/ber-halo.
         content
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .background(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .shadow(color: .black.opacity(0.12), radius: 12, y: 6)
+            )
             .background(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .fill((tint ?? .white).opacity(tint == nil ? 0.10 : 0.20))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(Color.white.opacity(showStroke ? 0.32 : 0.0), lineWidth: 1)
+                    .strokeBorder(Color.white.opacity(showStroke ? 0.28 : 0.0), lineWidth: 1)
             )
-            .shadow(color: .black.opacity(0.14), radius: 14, y: 7)
     }
 }
 
@@ -187,11 +203,11 @@ struct FileTile: View {
                 .frame(width: size, height: size)
                 .shadow(color: tileColor(for: fileName).opacity(0.4), radius: 6, y: 3)
             Image(systemName: iconForFile(fileName))
-                .font(.system(size: size * 0.44, weight: .semibold))
+                .font(.system(size: (size * 0.44).rounded(.toNearestOrAwayFromZero), weight: .semibold))
                 .foregroundColor(.white)
             if showPlayBadge {
                 Image(systemName: "play.circle.fill")
-                    .font(.system(size: size * 0.34))
+                    .font(.system(size: (size * 0.34).rounded(.toNearestOrAwayFromZero)))
                     .foregroundColor(.white)
                     .background(Circle().fill(.black.opacity(0.35)))
                     .offset(x: size * 0.28, y: size * 0.28)

@@ -47,6 +47,7 @@ final class PersistenceStore: PersistenceStoring {
             var nextSecrets: [UUID: [String: String]] = [:]
             for var item in items {
                 let secrets = item.headers.filter { Self.secretHeaderKeys.contains($0.key.lowercased()) }
+                item.hasStoredSecrets = !secrets.isEmpty
                 if !secrets.isEmpty {
                     nextSecrets[item.id] = secrets
                     for key in secrets.keys { item.headers.removeValue(forKey: key) }
@@ -115,13 +116,24 @@ final class PersistenceStore: PersistenceStoring {
     func loadHistory() -> [DownloadItem] {
         guard let data = try? Data(contentsOf: historyURL),
               let items = try? JSONDecoder().decode([DownloadItem].self, from: data) else { return [] }
-        return normalized(items)
+        // Riwayat sudah disanitasi saat diarsipkan — TIDAK perlu Keychain.
+        // Mengambilnya satu per satu untuk ratusan entri membuat app macet
+        // di main thread saat startup (SecItemCopyMatching sangat lambat).
+        return items.map { item in
+            var it = item
+            if it.status == .downloading { it.status = .queued }
+            return it
+        }
     }
 
     private func normalized(_ items: [DownloadItem]) -> [DownloadItem] {
         items.map { item in
             var it = item
             if it.status == .downloading { it.status = .queued }
+            // Hanya item yang ditandai punya rahasia di Keychain yang dibaca.
+            // queue.json lama (tanpa penanda) tidak memicu SecItemCopyMatching
+            // sama sekali — ini yang menyebabkan startup/test host macet.
+            guard it.hasStoredSecrets else { return it }
             let secrets = KeychainStore.itemHeaders(for: it.id)
             if !secrets.isEmpty {
                 it.headers.merge(secrets) { _, new in new }

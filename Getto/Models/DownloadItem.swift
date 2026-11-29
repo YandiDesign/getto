@@ -51,6 +51,10 @@ struct DownloadItem: Identifiable, Codable, Hashable {
     var createdAt: Date = Date()
     var completedAt: Date?
     var errorMessage: String?
+    /// Penanda bahwa header sensitif item ini disimpan di Keychain.
+    /// Dipakai supaya `loadQueue` tidak perlu memanggil SecItemCopyMatching
+    /// untuk SETIAP item saat aplikasi dibuka (ratusan item = startup macet).
+    var hasStoredSecrets: Bool = false
     /// Engine-specific identifier (aria2 gid)
     var engineId: String?
     var numSeeds: Int = 0

@@ -31,6 +31,15 @@ terunduh**, dengan tampilan dan perilaku khas aplikasi bawaan Apple.
   tanpa dialog "open with", serta background Firefox yang benar-benar aktif.
 - **Tooling:** helper ditandatangani semua dan diverifikasi via hash, skema test
   diperbaiki, CI memblokir bila test < 44, notarisasi memakai keychain profile.
+- **Perbaikan regresi:** yt-dlp kini benar-benar mengunduh (prefix `after_move:`
+  pada `--print` — tanpa itu yt-dlp masuk mode simulasi), aria2 kembali bisa
+  start (token tetap disertakan dalam `getVersion`), video tidak lagi menunggu
+  aria2, ekstensi tidak lagi mengirim `urls: []` yang membuat `/add` balas 400,
+  dan manifest Chrome/Firefox dipisah agar tidak ditolak Chrome.
+- **Dock & skala UI:** ikon Dock menampilkan **progress bar** agregat (berbobot
+  ukuran) + badge jumlah unduhan aktif; Pengaturan → Umum punya **Skala
+  antarmuka** 75–200%. Teks memakai point size bulat dari Dynamic Type × skala
+  (Core Text hinting) — tidak pakai `scaleEffect`, jadi tetap tajam.
 
 ---
 

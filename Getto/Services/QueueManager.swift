@@ -30,6 +30,10 @@ final class QueueManager: ObservableObject {
     }
     @Published var settings: AppSettings = .default {
         didSet {
+            // Skala UI dibaca oleh `gettoFont` (helper bebas) dari UserDefaults.
+            // Menulis di sini membuat perubahan langsung berlaku di semua view
+            // yang meng-observe `settings` tanpa perlu restart aplikasi.
+            UserDefaults.standard.set(settings.uiScale, forKey: "getto.uiScale")
             // Debounce agresif: Settings bisa mengubah field per keystroke.
             scheduleSettingsSave()
             if aria2.isRunning { applyBandwidthLimitDebounced() }
@@ -70,6 +74,7 @@ final class QueueManager: ObservableObject {
     private init(store: any PersistenceStoring = PersistenceStore.shared) {
         self.store = store
         settings = store.loadSettings()
+        UserDefaults.standard.set(settings.uiScale, forKey: "getto.uiScale")
         slowMode = settings.slowMode
         items = self.store.loadQueue()
         history = self.store.loadHistory()
@@ -1137,17 +1142,24 @@ final class QueueManager: ObservableObject {
     // MARK: - Scheduler
 
     private func launchNextIfNeeded() {
-        guard aria2.isRunning else {
+        // Video/audio memakai yt-dlp dan TIDAK bergantung pada aria2. Sebelum
+        // hardening, guard `aria2.isRunning` memblokir SEMUA item — termasuk
+        // video — sehingga antrean media tetap "queued" ketika aria2 gagal.
+        func needsAria2(_ kind: DownloadKind) -> Bool {
+            kind != .video && kind != .audio
+        }
+        let aria2Ready = aria2.isRunning
+        if !aria2Ready, items.contains(where: { $0.status == .queued && needsAria2($0.kind) }) {
             Task { await start() }
-            return
         }
         let maxC = max(1, settings.maxConcurrentDownloads)
         while runningCount < maxC {
             // Prioritas lebih dulu, lalu yang paling lama menunggu.
             // Item terjadwal baru dipilih setelah waktunya tiba.
             let candidates = items.indices.filter {
-                items[$0].status == .queued &&
-                (items[$0].startAt == nil || items[$0].startAt! <= Date())
+                guard items[$0].status == .queued,
+                      items[$0].startAt == nil || items[$0].startAt! <= Date() else { return false }
+                return aria2Ready || !needsAria2(items[$0].kind)
             }
             guard let idx = candidates.min(by: {
                 let a = items[$0], b = items[$1]
@@ -1411,6 +1423,7 @@ final class QueueManager: ObservableObject {
                 strongSelf.items[idx].downloadedBytes = downloaded
                 strongSelf.items[idx].speedBytesPerSec = speed
                 strongSelf.items[idx].phaseDescription = phase
+                strongSelf.updateDockBadge()
                 if total > 0 && speed > 0 {
                     let remain = max(0, total - downloaded)
                     strongSelf.items[idx].etaSeconds = remain / speed
@@ -1779,9 +1792,43 @@ final class QueueManager: ObservableObject {
         if speedHistory.count > 60 { speedHistory.removeFirst(speedHistory.count - 60) }
     }
 
+    /// Progress bar di ikon Dock (ditambahkan pada macOS 10.15+ lewat
+    /// `NSApp.dockTile.contentView`). Dibuat sekali agar tidak berkedip tiap tick.
+    private lazy var dockProgressIndicator: NSProgressIndicator = {
+        let p = NSProgressIndicator(frame: NSRect(x: 0, y: 0, width: 128, height: 10))
+        p.style = .bar
+        p.isIndeterminate = false
+        p.minValue = 0
+        p.maxValue = 1
+        p.doubleValue = 0
+        p.usesThreadedAnimation = false
+        return p
+    }()
+
     private func updateDockBadge() {
-        let active = items.filter { $0.status == .downloading }.count
-        NSApp.dockTile.badgeLabel = active > 0 ? "\(active)" : nil
+        let active = items.filter { $0.status == .downloading }
+        NSApp.dockTile.badgeLabel = active.isEmpty ? nil : "\(active.count)"
+        guard !active.isEmpty else {
+            if NSApp.dockTile.contentView != nil { NSApp.dockTile.contentView = nil }
+            return
+        }
+        // Rata-rata berbobot ukuran: unduhan besar tidak "kalah" oleh banyak
+        // unduhan kecil yang hampir selesai.
+        var weighted = 0.0
+        var total = 0.0
+        for it in active {
+            let expected = Double(it.totalBytes)
+            guard expected > 0 else { continue }
+            let fraction = min(1.0, max(0.0, Double(it.downloadedBytes) / expected))
+            weighted += fraction * expected
+            total += expected
+        }
+        let bar = dockProgressIndicator
+        bar.doubleValue = total > 0 ? weighted / total : 0
+        if NSApp.dockTile.contentView !== bar {
+            NSApp.dockTile.contentView = bar
+        }
+        NSApp.dockTile.display()
     }
 
     /// Settings bisa berubah tiap ketikan di panel Pengaturan — tulis sekali
