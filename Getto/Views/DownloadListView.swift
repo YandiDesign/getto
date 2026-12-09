@@ -43,21 +43,15 @@ struct DownloadListView: View {
     /// Sort kolom tabel kompak (disimpan lokal selama window hidup).
     @State private var tableSort: [KeyPathComparator<DownloadRowModel>] = gettoDefaultTableSort
 
-    /// Snapshot daftar selama drag. Polling 0,5 dtk terus menggambar ulang
-    /// kartu (progres + material kaca); itu membuat gerakan drag tersendat.
-    /// Saat drag aktif, daftar memakai snapshot beku sampai tombol mouse lepas.
-    @State private var frozenModels: [DownloadRowModel]?
+    /// Monitor mouse-up: akhiri pembekuan UI saat drag selesai/dibatalkan.
     @State private var mouseUpMonitor: Any?
-    /// Penanda drag tanpa memicu render (bukan @Published). Mengubah @State
-    /// tepat saat drag mulai membuat seluruh daftar dihitung ulang.
-    @State private var dragSession = DragSession()
 
     private var actions: DownloadRowActions { .shared }
 
     var body: some View {
         let source = vm.selection == .history ? queue.history : queue.items
         let listItems = vm.displayItems(for: source)
-        let models = frozenModels ?? listItems.map(DownloadRowModel.init)
+        let models = listItems.map(DownloadRowModel.init)
 
         VStack(alignment: .leading, spacing: 12) {
             engineBanner
@@ -111,8 +105,7 @@ struct DownloadListView: View {
             // hidup lagi, termasuk saat drag dibatalkan dengan Esc.
             if mouseUpMonitor == nil {
                 mouseUpMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp]) { event in
-                    dragSession.active = false
-                    frozenModels = nil
+                    UiFreeze.shared.end()
                     return event
                 }
             }
@@ -122,8 +115,7 @@ struct DownloadListView: View {
                 NSEvent.removeMonitor(monitor)
                 mouseUpMonitor = nil
             }
-            dragSession.active = false
-            frozenModels = nil
+            UiFreeze.shared.end()
         }
         .sheet(item: $queue.torrentSelection) { state in
             TorrentFilePickerSheet(
@@ -349,14 +341,9 @@ struct DownloadListView: View {
                     )
                     .onTapGesture { handleTap(model) }
                     .onDrag {
-                        // Bekukan daftar SETELAH drag session mulai. Mengubah
-                        // state di dalam closure onDrag memicu render ulang
-                        // tepat saat tarikan pertama, sehingga terasa berat.
-                        dragSession.active = true
-                        let snapshot = models
-                        DispatchQueue.main.async {
-                            if dragSession.active { frozenModels = snapshot }
-                        }
+                        // Hentikan update UI antrean selama drag, TANPA mengubah
+                        // state SwiftUI: tidak ada render ulang di lift-off.
+                        UiFreeze.shared.begin()
                         return NSItemProvider(object: model.id.uuidString as NSString)
                     } preview: {
                         // Pratinjau ringan: warna solid, bukan material kaca.
@@ -403,14 +390,9 @@ struct DownloadListView: View {
                     )
                     .onTapGesture { handleTap(model) }
                     .onDrag {
-                        // Bekukan daftar SETELAH drag session mulai. Mengubah
-                        // state di dalam closure onDrag memicu render ulang
-                        // tepat saat tarikan pertama, sehingga terasa berat.
-                        dragSession.active = true
-                        let snapshot = models
-                        DispatchQueue.main.async {
-                            if dragSession.active { frozenModels = snapshot }
-                        }
+                        // Hentikan update UI antrean selama drag, TANPA mengubah
+                        // state SwiftUI: tidak ada render ulang di lift-off.
+                        UiFreeze.shared.begin()
                         return NSItemProvider(object: model.id.uuidString as NSString)
                     } preview: {
                         // Pratinjau ringan: warna solid, bukan material kaca.
@@ -444,8 +426,7 @@ struct DownloadListView: View {
     }
 
     private func dropRow(_ providers: [NSItemProvider], into targetID: UUID) -> Bool {
-        dragSession.active = false
-        frozenModels = nil
+        UiFreeze.shared.end()
         guard let provider = providers.first else { return false }
         provider.loadObject(ofClass: NSString.self) { object, _ in
             guard let id = object as? String, let dragged = UUID(uuidString: id) else { return }
@@ -1096,11 +1077,6 @@ struct SortMenuButton: View {
         .help(NSLocalizedString("sort.title", value: "Urutkan", comment: ""))
         .accessibilityLabel(NSLocalizedString("sort.title", value: "Urutkan", comment: ""))
     }
-}
-
-/// Status drag yang dibaca tanpa memicu update SwiftUI.
-private final class DragSession {
-    var active = false
 }
 
 // MARK: - Kartu baris unduhan (Equatable: hanya model yang berubah yang gambar ulang)

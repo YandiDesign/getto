@@ -9,6 +9,44 @@ import Network
 @inline(__always)
 private func mainRun<T>(_ body: () -> T) -> T { body() }
 
+/// Penghenti sementara update UI antrean (dipakai saat drag reorder).
+/// Sengaja BUKAN ObservableObject dan tanpa @Published: mengubah nilai di sini
+/// tidak boleh memicu render SwiftUI, kalau tidak drag justru tersendat.
+final class UiFreeze {
+    static let shared = UiFreeze()
+    private let lock = NSLock()
+    private var _frozen = false
+    private var generation = 0
+
+    var isFrozen: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return _frozen
+    }
+
+    func begin() {
+        lock.lock()
+        _frozen = true
+        generation += 1
+        let gen = generation
+        lock.unlock()
+        // Pengaman: bila mouse-up tidak diterima (drag keluar aplikasi),
+        // jangan biarkan UI beku selamanya.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            if self.generation == gen { self._frozen = false }
+            self.lock.unlock()
+        }
+    }
+
+    func end() {
+        lock.lock()
+        generation += 1
+        _frozen = false
+        lock.unlock()
+    }
+}
+
 /// Antrean unduhan: batas konkurensi, persistensi, polling status aria2.
 /// Status UI (`items`, `history`, `@Published`) diisolasi ke main actor.
 @MainActor
@@ -1525,6 +1563,9 @@ final class QueueManager: ObservableObject {
         isPolling = true
         Task { @MainActor in
             defer { self.isPolling = false }
+            // Selama pengguna men-drag, jangan tulis `items`. Setiap tulis
+            // memicu render ulang seluruh daftar dan membuat drag tersendat.
+            guard !UiFreeze.shared.isFrozen else { return }
             var changed = false
             // Promosikan item terjadwal yang sudah tiba ke antrean aktif.
             for i in items.indices where items[i].status == .queued {
