@@ -13,8 +13,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         // Hangatkan jalur pindah jendela. macOS menyiapkan layer/bayangan
         // window saat perpindahan pertama; tanpa ini drag jendela pertama
-        // terasa berat walau tidak ada kerja di kode kita.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+        // terasa berat walau tidak ada kerja di kode kita. Ulangi dua kali
+        // (awal + setelah UI siap) agar lapisan benar-benar hangat.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            AppDelegate.prewarmWindowMove()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
             AppDelegate.prewarmWindowMove()
         }
         // Space → Quick Look; Escape → tutup detail (via KeyHandler).
@@ -68,14 +72,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Geser jendela 1 px lalu kembalikan. Cukup untuk memicu perhitungan
-    /// layer/bayangan window sebelum pengguna men-drag pertamakali.
+    /// Geser jendela lalu kembalikan, plus paksa render/shadow. Cukup untuk
+    /// memicu perhitungan layer/bayangan window sebelum drag pertama.
     private static func prewarmWindowMove() {
         guard let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }),
               !window.isMiniaturized else { return }
         let origin = window.frame.origin
-        window.setFrameOrigin(NSPoint(x: origin.x + 1, y: origin.y + 1))
+        // Geser lebih besar agar macOS benar-benar menghitung ulang layer.
+        window.setFrameOrigin(NSPoint(x: origin.x + 4, y: origin.y + 4))
+        window.displayIfNeeded()
+        window.invalidateShadow()
         window.setFrameOrigin(origin)
+        window.displayIfNeeded()
         Logger.log("prewarm window move")
     }
 
