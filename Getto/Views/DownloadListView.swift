@@ -388,6 +388,7 @@ struct DownloadListView: View {
                         onAccessibilitySelect: { handleAccessibilitySelect(model) },
                         onRequestDelete: { requestDelete($0) }
                     )
+                    .equatable()
                     .onTapGesture { handleTap(model) }
                     .onDrag {
                         // Hentikan update UI antrean selama drag, TANPA mengubah

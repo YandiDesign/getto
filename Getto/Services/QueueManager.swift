@@ -1198,6 +1198,8 @@ final class QueueManager: ObservableObject {
 
     func pauseAll() { items.filter { $0.status == .downloading || $0.status == .queued }.forEach { pause($0) } }
     func resumeAll() { items.filter { $0.status == .paused || $0.status == .failed }.forEach { resume($0) } }
+    /// Coba ulang semua unduhan yang gagal sekaligus (upgrade UX).
+    func retryAllFailed() { items.filter { $0.status == .failed }.forEach { retry($0) } }
     func clearCompleted(deleteFiles: Bool = false) {
         // Item selesai sudah diarsipkan ke history; jangan ikut menghapus arsip.
         cancel(items.filter { $0.status == .completed }, deleteFiles: deleteFiles,

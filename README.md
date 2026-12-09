@@ -471,7 +471,7 @@ scripts/          # fetch-binaries.sh, build.sh, make-dmg.sh, notarize.sh
   dalam file mode `0600` yang di-*lock* lintas-proses (`flock`) dan selalu
   di-`fchmod` saat dibaca (bisa dirotasi lewat `/rotate-token`). Log otomatis
   **diredaksi** (query URL, userinfo, cookie ganda, dan header sensitif).
-- Unit test: **54 test** di `GettoTests/GettoCoreTests.swift` (44) dan
+- Unit test: **56 test** di `GettoTests/GettoCoreTests.swift` (46) dan
   `GettoSecurityTests.swift` (10) memakai `@testable import Getto`, mencakup
   sanitasi/kanonicalisasi header, redaksi log (cookie ganda & userinfo URL),
   normalisasi Google Drive, checksum (termasuk penolakan hex pendek), bandwidth

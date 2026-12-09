@@ -92,6 +92,7 @@ struct GettoApp: App {
                     .keyboardShortcut("p", modifiers: [.command, .option])
                 Button(NSLocalizedString("menu.resumeAll", value: "Lanjutkan Semua", comment: "")) { queue.resumeAll() }
                     .keyboardShortcut("r", modifiers: [.command, .option])
+                Button(NSLocalizedString("menu.retryFailed", value: "Coba Ulang yang Gagal", comment: "")) { queue.retryAllFailed() }
                 Divider()
                 Toggle(NSLocalizedString("slowmode", value: "Mode lambat (1 KB/s)", comment: ""), isOn: $queue.slowMode)
                     .keyboardShortcut("l", modifiers: [.command, .option])

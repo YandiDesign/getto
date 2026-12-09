@@ -335,10 +335,19 @@ final class LocalHTTPServer {
 
         // CORS preflight dari popup berbasis fetch. Tidak mengubah state.
         if method == "OPTIONS" {
-            self.respondRaw(conn, status: 204, body: Data(), extraHeaders: [
+            var extra: [String: String] = [
                 "Access-Control-Allow-Headers": "content-type, x-getto-token",
-                "Access-Control-Allow-Methods": "GET, POST, OPTIONS"
-            ])
+                "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+                "Access-Control-Max-Age": "600"
+            ]
+            // Refleksikan Origin pemanggil bila ada, agar preflight lulus
+            // untuk ekstensi Chrome/Firefox (origin chrome-extension://...).
+            if let origin = headers["origin"], !origin.isEmpty {
+                extra["Access-Control-Allow-Origin"] = origin
+            } else {
+                extra["Access-Control-Allow-Origin"] = "*"
+            }
+            self.respondRaw(conn, status: 204, body: Data(), extraHeaders: extra)
             return
         }
 
@@ -521,6 +530,10 @@ final class LocalHTTPServer {
         }
         var headerText = "HTTP/1.1 \(status) \(reason)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n"
         for (key, value) in extraHeaders { headerText += "\(key): \(value)\r\n" }
+        // CORS: izinkan ekstensi browser membaca respons dari loopback.
+        if extraHeaders["Access-Control-Allow-Origin"] == nil {
+            headerText += "Access-Control-Allow-Origin: *\r\n"
+        }
         headerText += "\r\n"
         var out = Data(headerText.utf8)
         out.append(body)
