@@ -43,12 +43,18 @@ struct DownloadListView: View {
     /// Sort kolom tabel kompak (disimpan lokal selama window hidup).
     @State private var tableSort: [KeyPathComparator<DownloadRowModel>] = gettoDefaultTableSort
 
+    /// Snapshot daftar selama drag. Polling 0,5 dtk terus menggambar ulang
+    /// kartu (progres + material kaca); itu membuat gerakan drag tersendat.
+    /// Saat drag aktif, daftar memakai snapshot beku sampai tombol mouse lepas.
+    @State private var frozenModels: [DownloadRowModel]?
+    @State private var mouseUpMonitor: Any?
+
     private var actions: DownloadRowActions { .shared }
 
     var body: some View {
         let source = vm.selection == .history ? queue.history : queue.items
         let listItems = vm.displayItems(for: source)
-        let models = listItems.map(DownloadRowModel.init)
+        let models = frozenModels ?? listItems.map(DownloadRowModel.init)
 
         VStack(alignment: .leading, spacing: 12) {
             engineBanner
@@ -98,6 +104,21 @@ struct DownloadListView: View {
         .onAppear {
             vm.refreshDisplayItems(source)
             if vm.selection == .history { vm.exitSelectionMode() }
+            // Lepas tombol mouse = drag selesai/dibatalkan. Daftar langsung
+            // hidup lagi, termasuk saat drag dibatalkan dengan Esc.
+            if mouseUpMonitor == nil {
+                mouseUpMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp]) { event in
+                    frozenModels = nil
+                    return event
+                }
+            }
+        }
+        .onDisappear {
+            if let monitor = mouseUpMonitor {
+                NSEvent.removeMonitor(monitor)
+                mouseUpMonitor = nil
+            }
+            frozenModels = nil
         }
         .sheet(item: $queue.torrentSelection) { state in
             TorrentFilePickerSheet(
@@ -322,7 +343,23 @@ struct DownloadListView: View {
                         onRequestDelete: { requestDelete($0) }
                     )
                     .onTapGesture { handleTap(model) }
-                    .onDrag { NSItemProvider(object: model.id.uuidString as NSString) }
+                    .onDrag {
+                        frozenModels = models
+                        return NSItemProvider(object: model.id.uuidString as NSString)
+                    } preview: {
+                        // Pratinjau ringan, bukan kartu kaca penuh: snapshot
+                        // material besar membuat drag berat dan tersendat.
+                        HStack(spacing: 8) {
+                            Image(systemName: iconForFile(model.name))
+                                .foregroundColor(.accentColor)
+                            Text(model.name)
+                                .font(.callout)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
                     .onDrop(of: [.text], isTargeted: nil) { providers in
                         dropRow(providers, into: model.id)
                     }
@@ -349,7 +386,23 @@ struct DownloadListView: View {
                         onRequestDelete: { requestDelete($0) }
                     )
                     .onTapGesture { handleTap(model) }
-                    .onDrag { NSItemProvider(object: model.id.uuidString as NSString) }
+                    .onDrag {
+                        frozenModels = models
+                        return NSItemProvider(object: model.id.uuidString as NSString)
+                    } preview: {
+                        // Pratinjau ringan, bukan kartu kaca penuh: snapshot
+                        // material besar membuat drag berat dan tersendat.
+                        HStack(spacing: 8) {
+                            Image(systemName: iconForFile(model.name))
+                                .foregroundColor(.accentColor)
+                            Text(model.name)
+                                .font(.callout)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
                     .onDrop(of: [.text], isTargeted: nil) { providers in
                         dropRow(providers, into: model.id)
                     }
@@ -364,6 +417,7 @@ struct DownloadListView: View {
     }
 
     private func dropRow(_ providers: [NSItemProvider], into targetID: UUID) -> Bool {
+        frozenModels = nil
         guard let provider = providers.first else { return false }
         provider.loadObject(ofClass: NSString.self) { object, _ in
             guard let id = object as? String, let dragged = UUID(uuidString: id) else { return }

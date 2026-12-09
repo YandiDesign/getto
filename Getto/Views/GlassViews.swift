@@ -10,9 +10,25 @@ import AppKit
 /// Point size dibulatkan ke bilangan bulat agar Core Text melakukan hinting
 /// pixel-aligned — teks tetap tajam (TIDAK memakai `.scaleEffect`, yang
 /// merasterisasi glyph dan membuat huruf buram).
+/// Cache font. `NSFont.preferredFont` + UserDefaults dipanggil puluhan kali
+/// per kartu pada tiap render; tanpa cache ini main thread sibuk dan drag
+/// terasa tersendat. Kunci menyertakan skala UI agar perubahan skala berlaku.
+private let gettoFontCacheLock = NSLock()
+private var gettoFontCache: [String: Font] = [:]
+
 func gettoFont(_ size: CGFloat,
                weight: Font.Weight = .regular,
                design: Font.Design = .default) -> Font {
+    let raw = UserDefaults.standard.object(forKey: "getto.uiScale") as? Double ?? 1.0
+    let scale = min(2.0, max(0.75, raw))
+    let key = "\(size)|\(weight)|\(design)|\(scale)"
+    gettoFontCacheLock.lock()
+    if let cached = gettoFontCache[key] {
+        gettoFontCacheLock.unlock()
+        return cached
+    }
+    gettoFontCacheLock.unlock()
+
     let style: NSFont.TextStyle
     switch size {
     case ..<11: style = .caption2
@@ -26,11 +42,14 @@ func gettoFont(_ size: CGFloat,
     case ..<36: style = .title1
     default: style = .largeTitle
     }
-    let raw = UserDefaults.standard.object(forKey: "getto.uiScale") as? Double ?? 1.0
-    let scale = min(2.0, max(0.75, raw))
     let base = NSFont.preferredFont(forTextStyle: style).pointSize
     let pt = max(9, (base * scale).rounded(.toNearestOrAwayFromZero))
-    return Font.system(size: pt, weight: weight, design: design)
+    let font = Font.system(size: pt, weight: weight, design: design)
+    gettoFontCacheLock.lock()
+    if gettoFontCache.count > 256 { gettoFontCache.removeAll() }
+    gettoFontCache[key] = font
+    gettoFontCacheLock.unlock()
+    return font
 }
 
 // MARK: - Format angka (dipakai lintas view)
