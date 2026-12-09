@@ -364,12 +364,13 @@ final class Aria2Engine: DownloadEngine {
         clearOptions(for: engineId)
     }
 
-    func status(engineId: String) async throws -> EngineStatus? {
-        let keys = ["gid", "status", "totalLength", "completedLength", "downloadSpeed",
-                    "uploadSpeed", "eta", "numSeeders", "connections", "errorMessage",
-                    "bittorrent", "followedBy", "files", "uploadLength", "downloadLength"]
-        let result = try await rpc(method: "aria2.tellStatus", params: [engineId, keys])
-        guard let dict = result as? [String: Any] else { return nil }
+    static let statusKeys = ["gid", "status", "totalLength", "completedLength", "downloadSpeed",
+                             "uploadSpeed", "eta", "numSeeders", "connections", "errorMessage",
+                             "bittorrent", "followedBy", "files", "uploadLength", "downloadLength"]
+
+    /// Parse satu objek `tellStatus` menjadi EngineStatus. Murni, dipakai jalur
+    /// tunggal maupun batch (`system.multicall`).
+    static func parseStatus(_ dict: [String: Any]) -> EngineStatus? {
         let total = Int64(dict["totalLength"] as? String ?? "0") ?? 0
         let done = Int64(dict["completedLength"] as? String ?? "0") ?? 0
         let speed = Int64(dict["downloadSpeed"] as? String ?? "0") ?? 0
@@ -386,9 +387,6 @@ final class Aria2Engine: DownloadEngine {
         // Magnet: aria2 menandai unduhan metadata sebagai `complete` lalu
         // memindahkan isi ke gid baru — `followedBy` berisi gid tersebut.
         let follows = (dict["followedBy"] as? [Any])?.compactMap { $0 as? String }.first
-        if let next = follows, next != engineId {
-            await applyHandoffOptions(from: engineId, to: next)
-        }
         let paths = (dict["files"] as? [[String: Any]])?
             .compactMap { $0["path"] as? String } ?? []
         let mode = (dict["bittorrent"] as? [String: Any])?["mode"] as? String
@@ -403,6 +401,45 @@ final class Aria2Engine: DownloadEngine {
             uploadLength: uploadLength,
             downloadLength: downloadLength
         )
+    }
+
+    func status(engineId: String) async throws -> EngineStatus? {
+        let result = try await rpc(method: "aria2.tellStatus", params: [engineId, Self.statusKeys])
+        guard let dict = result as? [String: Any], let st = Self.parseStatus(dict) else { return nil }
+        if let next = st.followsGid, next != engineId {
+            await applyHandoffOptions(from: engineId, to: next)
+        }
+        return st
+    }
+
+    /// Ambil status banyak gid dalam SATU RPC (`system.multicall`). Ini
+    /// menggantikan satu request per item tiap 0,5 detik. Entri yang gagal
+    /// (fault) dilewati; pemanggil memakai fallback per item.
+    func statusBatch(engineIds: [String]) async throws -> [String: EngineStatus] {
+        guard !engineIds.isEmpty else { return [:] }
+        stateLock.lock()
+        let secret = rpcSecret
+        stateLock.unlock()
+        guard !secret.isEmpty else { throw EngineError.rpcFailed("aria2 belum siap.") }
+        let calls: [[String: Any]] = engineIds.map { gid in
+            ["methodName": "aria2.tellStatus",
+             "params": ["token:\(secret)", gid, Self.statusKeys]]
+        }
+        let result = try await rpc(method: "system.multicall", params: [calls], useToken: false)
+        guard let entries = result as? [Any] else { return [:] }
+        var out: [String: EngineStatus] = [:]
+        for (i, entry) in entries.enumerated() where i < engineIds.count {
+            let gid = engineIds[i]
+            // Setiap entri: [{"result": {...}}] atau {"fault": {...}}
+            guard let list = entry as? [[String: Any]], let first = list.first,
+                  let dict = first["result"] as? [String: Any],
+                  let st = Self.parseStatus(dict) else { continue }
+            out[gid] = st
+            if let next = st.followsGid, next != gid {
+                await applyHandoffOptions(from: gid, to: next)
+            }
+        }
+        return out
     }
 
     /// Daftar file dalam torrent (untuk picker): butuh gid yang sudah ditambahkan (pause dulu).
@@ -492,11 +529,16 @@ final class Aria2Engine: DownloadEngine {
     }
 
     private func rpcVersion(port: Int, secret: String) async throws -> String {
+        // aria2 1.37 membalas `result.enabledFeatures`; kunci `features` tidak
+        // pernah ada. Dulu pemeriksaan yang salah ini membuat balasan 200 yang
+        // sah tetap dianggap gagal → "aria2c tidak merespons JSON-RPC" padahal
+        // daemon sehat, sehingga semua unduhan HTTP/torrent tidak pernah jalan.
         guard let dict = try await rpc(method: "aria2.getVersion", params: [],
                                        timeout: 1.0, port: port, secret: secret,
                                        useToken: true) as? [String: Any],
               let version = dict["version"] as? String,
-              dict["features"] is [Any],
+              (dict["features"] as? [Any])?.isEmpty == false
+                  || (dict["enabledFeatures"] as? [Any]) != nil,
               Self.isPlausibleAria2Version(version) else {
             throw EngineError.rpcFailed("Respons getVersion tidak dikenali.")
         }

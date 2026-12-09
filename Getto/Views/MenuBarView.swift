@@ -60,12 +60,18 @@ struct MenuBarView: View {
         Button(NSLocalizedString("menu.pauseAll", value: "Jeda Semua", comment: "")) { queue.pauseAll() }
         Button(NSLocalizedString("menu.resumeAll", value: "Lanjutkan Semua", comment: "")) { queue.resumeAll() }
         Divider()
-        Button(NSLocalizedString("menubar.paste", value: "Tempel link…", comment: "")) {
-            NSApp.activate(ignoringOtherApps: true)
-            NotificationCenter.default.post(name: .gettoOpenAddSheet, object: nil)
-        }
-        Button(NSLocalizedString("menubar.open", value: "Buka Getto", comment: "")) {
-            NSApp.activate(ignoringOtherApps: true)
+        // Dibungkus Group: ViewBuilder hanya menerima 10 view langsung.
+        Group {
+            Button(NSLocalizedString("menubar.paste", value: "Tempel link…", comment: "")) {
+                NSApp.activate(ignoringOtherApps: true)
+                NotificationCenter.default.post(name: .gettoOpenAddSheet, object: nil)
+            }
+            Button(NSLocalizedString("menubar.folder", value: "Buka Folder Unduhan", comment: "")) {
+                NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: queue.settings.downloadDirectory)
+            }
+            Button(NSLocalizedString("menubar.open", value: "Buka Getto", comment: "")) {
+                NSApp.activate(ignoringOtherApps: true)
+            }
         }
     }
 }

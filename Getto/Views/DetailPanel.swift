@@ -1,14 +1,26 @@
 import SwiftUI
 
-// MARK: - Panel kanan: informasi item terpilih (toolbar kini ada di WindowGroup)
+// MARK: - Panel kanan: utilitas aplikasi + informasi item terpilih
 
 struct DetailPanel: View {
     let item: DownloadItem?
     @ObservedObject var queue: QueueManager
-    @Binding var showAdd: Bool
+    /// Panel lebih sempit dari 300 pt: padding, ikon, dan sparkline dipadatkan.
+    var compact: Bool = false
+
+    @AppStorage("getto.appearance") private var appearance: String = "system"
+    @State private var showActions = false
+    @State private var showShutdownConfirm = false
+
+    private let contentMaxWidth: CGFloat = 440
 
     var body: some View {
         VStack(spacing: 0) {
+            utilityBar
+            Rectangle()
+                .fill(Color.primary.opacity(0.07))
+                .frame(height: 1)
+
             if let item = item {
                 detailContent(item)
             } else {
@@ -16,40 +28,186 @@ struct DetailPanel: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            // Veil tipis: panel kanan terbaca sebagai panel, bukan latar bebas.
+            Color.primary.opacity(0.018)
+        )
+        .background(AppBackground())
+        .alert(NSLocalizedString("shutdown.confirm.title", value: "Matikan komputer setelah selesai?", comment: ""),
+               isPresented: $showShutdownConfirm) {
+            Button(NSLocalizedString("common.cancel", value: "Batal", comment: ""), role: .cancel) {}
+            Button(NSLocalizedString("shutdown.confirm.arm", value: "Aktifkan", comment: "")) {
+                queue.settings.shutdownWhenDone = true
+            }
+        } message: {
+            Text(NSLocalizedString("shutdown.confirm.message", value: "Komputer akan dimatikan 60 detik setelah semua unduhan selesai. Tambahkan unduhan baru untuk membatalkan.", comment: ""))
+        }
+    }
+
+    // MARK: - Strip utilitas (menggantikan toolbar jendela)
+
+    /// Menu tema, pengaturan, dan aksi unduhan tinggal di panel kanan supaya
+    /// titlebar tetap bersih dan tidak berebut ruang dengan judul daftar.
+    private var utilityBar: some View {
+        HStack(spacing: 6) {
+            UtilityIconButton(systemImage: "plus",
+                              help: NSLocalizedString("menu.add", value: "Tambah Unduhan…", comment: "")) {
+                NotificationCenter.default.post(name: .gettoOpenAddSheet, object: nil)
+            }
+            UtilityIconButton(systemImage: "link",
+                              help: NSLocalizedString("quickpaste", value: "Tempel link dari clipboard", comment: "")) {
+                pasteLink()
+            }
+
+            Spacer(minLength: 10)
+
+            UtilityIconButton(systemImage: appearanceIcon,
+                              help: NSLocalizedString("appearance.title", value: "Tampilan", comment: "")) {
+                cycleAppearance()
+            }
+            UtilityIconButton(systemImage: "gearshape",
+                              help: NSLocalizedString("settings.title", value: "Pengaturan", comment: "")) {
+                NotificationCenter.default.post(name: .gettoOpenSettings, object: nil)
+            }
+            actionsButton
+        }
+        // Sejajar dengan tepi kartu di bawahnya, bukan menggantung di 10 pt.
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+    }
+
+    private var actionsButton: some View {
+        UtilityIconButton(systemImage: "ellipsis",
+                          help: NSLocalizedString("toolbar.more", value: "Aksi unduhan", comment: "")) {
+            showActions.toggle()
+        }
+        .popover(isPresented: $showActions, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 2) {
+                panelActionRow("pause.fill",
+                               NSLocalizedString("menu.pauseAll", value: "Jeda Semua", comment: "")) {
+                    queue.pauseAll()
+                }
+                panelActionRow("play.fill",
+                               NSLocalizedString("menu.resumeAll", value: "Lanjutkan Semua", comment: "")) {
+                    queue.resumeAll()
+                }
+                Divider().padding(.vertical, 3)
+                panelActionRow("checkmark.circle",
+                               NSLocalizedString("menu.clearDone", value: "Hapus yang Selesai", comment: "")) {
+                    queue.clearCompleted()
+                }
+                Divider().padding(.vertical, 3)
+                Toggle(NSLocalizedString("slowmode", value: "Mode lambat (1 KB/s)", comment: ""),
+                       isOn: $queue.slowMode)
+                    .font(gettoFont(12.5))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                Toggle(NSLocalizedString("shutdown.toggle", value: "Matikan otomatis saat selesai", comment: ""),
+                       isOn: Binding(
+                        get: { queue.settings.shutdownWhenDone },
+                        set: { on in
+                            if on {
+                                showActions = false
+                                showShutdownConfirm = true
+                            } else {
+                                queue.settings.shutdownWhenDone = false
+                            }
+                        }))
+                    .font(gettoFont(12.5))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+            }
+            .padding(8)
+            .frame(minWidth: 230)
+        }
+    }
+
+    private func panelActionRow(_ icon: String, _ title: String, _ action: @escaping () -> Void) -> some View {
+        Button {
+            showActions = false
+            action()
+        } label: {
+            Label(title, systemImage: icon)
+                .font(gettoFont(12.5))
+                .foregroundColor(.primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .noFocusRing()
+    }
+
+    private var appearanceIcon: String {
+        switch appearance {
+        case "light": return "sun.max.fill"
+        case "dark": return "moon.fill"
+        default: return "circle.lefthalf.filled"
+        }
+    }
+
+    private func cycleAppearance() {
+        switch appearance {
+        case "system": appearance = "light"
+        case "light": appearance = "dark"
+        default: appearance = "system"
+        }
     }
 
     // MARK: - Empty state ala desain
 
     private var emptyContent: some View {
-        VStack {
-            Spacer()
-            ZStack {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 34, style: .continuous)
-                        .fill(.ultraThinMaterial)
-                        .frame(width: 128, height: 128)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 34, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.55), lineWidth: 1.5)
-                        )
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
-                        .frame(width: 104, height: 104)
-                    Image(systemName: "arrow.down")
-                        .font(gettoFont(52, weight: .bold))
-                        .foregroundColor(.white)
+        GeometryReader { geo in
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 12)
+                        emptyHero
+                        Spacer(minLength: 12)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: max(0, geo.size.height - (compact ? 68 : 78)))
                 }
+                .scrollIndicators(.hidden)
+
+                speedCard
+                    .frame(maxWidth: contentMaxWidth)
+                    .padding(.horizontal, compact ? 10 : 16)
+                    .padding(.bottom, compact ? 10 : 16)
+                    .frame(maxWidth: .infinity)
             }
-            .padding(.bottom, 26)
+        }
+    }
+
+    private var emptyHero: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                RoundedRectangle(cornerRadius: compact ? 22 : 26, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .frame(width: compact ? 74 : 92, height: compact ? 74 : 92)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: compact ? 22 : 26, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+                    )
+                Image(systemName: "arrow.down")
+                    .font(gettoFont(compact ? 28 : 34, weight: .semibold))
+                    .foregroundColor(.accentColor)
+            }
+            .padding(.bottom, compact ? 14 : 18)
             .accessibilityHidden(true)
 
             Text(NSLocalizedString("detail.ready.title", value: "Siap untuk diunduh", comment: ""))
-                .font(.title3.weight(.bold))
+                .font(gettoFont(compact ? 16 : 18, weight: .semibold, design: .rounded))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
             Text(NSLocalizedString("detail.ready.body", value: "Tempel link, pilih file, dan mulai unduh.\nSemua dalam satu tempat.", comment: ""))
-                .font(.subheadline)
+                .font(gettoFont(compact ? 11.5 : 12.5))
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
-                .padding(.top, 2)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 5)
 
             Button {
                 // Quick-paste selalu lewat AddDownloadSheet supaya video
@@ -58,25 +216,23 @@ struct DetailPanel: View {
             } label: {
                 HStack(spacing: 7) {
                     Image(systemName: "link")
-                        .font(gettoFont(13, weight: .semibold))
+                        .font(gettoFont(12, weight: .semibold))
                     Text(NSLocalizedString("detail.ready.paste", value: "Tempel Link", comment: ""))
-                        .font(.subheadline.weight(.semibold))
+                        .font(gettoFont(12.5, weight: .semibold))
                 }
                 .foregroundColor(.white)
-                .padding(.horizontal, 22)
-                .padding(.vertical, 10)
-                .background(Color.blue.gradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .shadow(color: Color.blue.opacity(0.5), radius: 12, y: 5)
+                .padding(.horizontal, 18)
+                .frame(height: 36)
+                .background(Color.accentColor.gradient,
+                            in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .shadow(color: Color.accentColor.opacity(0.30), radius: 8, y: 3)
             }
             .buttonStyle(.plain)
             .noFocusRing()
-            .padding(.top, 14)
-
-            Spacer()
-            speedCard
-                .padding(.horizontal, 18)
-                .padding(.bottom, 18)
+            .padding(.top, 15)
         }
+        .frame(maxWidth: 320)
+        .padding(.horizontal, compact ? 14 : 20)
     }
 
     /// Kirim teks clipboard (bila ada) lewat NotificationCenter; GettoApp
@@ -92,27 +248,42 @@ struct DetailPanel: View {
         let total = queue.items
             .filter { $0.status == .downloading }
             .reduce(Int64(0)) { $0 + $1.speedBytesPerSec }
-        return HStack(spacing: 10) {
+        return HStack(spacing: compact ? 8 : 10) {
             Image(systemName: "gauge.with.dots.needle.bottom.50percent")
-                .font(gettoFont(16))
-                .foregroundColor(.secondary)
-                .frame(width: 30, height: 30)
-                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            VStack(alignment: .leading, spacing: 1) {
+                .font(gettoFont(compact ? 12.5 : 14))
+                .foregroundColor(.accentColor)
+                .frame(width: compact ? 24 : 28, height: compact ? 24 : 28)
+                .background(Color.accentColor.opacity(0.12),
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            VStack(alignment: .leading, spacing: 0) {
                 Text(NSLocalizedString("speed.now", value: "Kecepatan saat ini", comment: ""))
-                    .font(.caption2)
+                    .font(gettoFont(10))
                     .foregroundColor(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 Text(formatSpeed(total))
-                    .font(gettoFont(13.5, weight: .bold, design: .rounded))
+                    .font(gettoFont(compact ? 12 : 13, weight: .semibold, design: .rounded))
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
-            Spacer(minLength: 8)
-            SpeedSparkline(samples: queue.speedHistory)
-                .frame(width: 90, height: 30)
+            Spacer(minLength: 4)
+            if !compact {
+                SpeedSparkline(samples: queue.speedHistory, color: .accentColor)
+                    .frame(width: 72, height: 22)
+                    .opacity(total > 0 ? 1 : 0.35)
+            }
         }
-        .padding(12)
-        .glassCard(radius: 16, tint: .blue, showStroke: false)
-        .frame(maxWidth: 480)
-        .frame(maxWidth: .infinity, alignment: .center)
+        .padding(.horizontal, compact ? 9 : 12)
+        .padding(.vertical, compact ? 7 : 9)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.primary.opacity(0.055))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
+        )
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(NSLocalizedString("speed.now", value: "Kecepatan saat ini", comment: "")): \(formatSpeed(total))")
     }
@@ -122,34 +293,13 @@ struct DetailPanel: View {
     private func detailContent(_ item: DownloadItem) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 12) {
-                    FileTile(fileName: item.fileName, size: 56)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(item.fileName)
-                            .font(.headline)
-                            .lineLimit(2)
-                        statusPill(item.status)
-                        if item.status != .completed {
-                            Picker(NSLocalizedString("detail.priority", value: "Prioritas", comment: ""),
-                                   selection: Binding(
-                                    get: { item.priority },
-                                    set: { queue.setPriority([item], priority: $0) }
-                                   )) {
-                                Text(NSLocalizedString("priority.high", value: "Tinggi", comment: "")).tag(0)
-                                Text(NSLocalizedString("priority.normal", value: "Normal", comment: "")).tag(1)
-                                Text(NSLocalizedString("priority.low", value: "Rendah", comment: "")).tag(2)
-                            }
-                            .pickerStyle(.segmented)
-                            .frame(width: 190)
-                        }
-                    }
-                    Spacer()
-                }
-                .padding(14)
-                .glassCard(tint: .accentColor, showStroke: false)
+                detailHeader(item)
 
                 // Statistik
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                LazyVGrid(columns: compact
+                          ? [GridItem(.flexible())]
+                          : [GridItem(.flexible()), GridItem(.flexible())],
+                          spacing: 10) {
                     statTile(NSLocalizedString("detail.size", value: "Ukuran", comment: ""),
                              "\(formatBytes(item.downloadedBytes)) / \(formatBytes(item.totalBytes))")
                     statTile(NSLocalizedString("detail.progress", value: "Progres", comment: ""),
@@ -243,8 +393,54 @@ struct DetailPanel: View {
                 .padding(14)
                 .glassCard(showStroke: false)
             }
+            .frame(maxWidth: contentMaxWidth)
             .padding(16)
+            .frame(maxWidth: .infinity)
         }
+    }
+
+    @ViewBuilder
+    private func detailHeader(_ item: DownloadItem) -> some View {
+        // Judul + status di samping ikon, prioritas turun ke baris sendiri
+        // sehingga nama file dan label tidak berebut ruang di panel sempit.
+        VStack(alignment: .leading, spacing: compact ? 10 : 12) {
+            HStack(alignment: .top, spacing: compact ? 10 : 12) {
+                FileTile(fileName: item.fileName, size: compact ? 42 : 56)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.fileName)
+                        .font(.headline)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    statusPill(item.status)
+                }
+                Spacer(minLength: 0)
+            }
+            if item.status != .completed {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(NSLocalizedString("detail.priority", value: "Prioritas", comment: ""))
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                    priorityPicker(item)
+                        .labelsHidden()
+                        .frame(maxWidth: .infinity)
+                }
+            }
+        }
+        .padding(compact ? 12 : 14)
+        .glassCard(tint: .accentColor, showStroke: false)
+    }
+
+    private func priorityPicker(_ item: DownloadItem) -> some View {
+        Picker(NSLocalizedString("detail.priority", value: "Prioritas", comment: ""),
+               selection: Binding(
+                get: { item.priority },
+                set: { queue.setPriority([item], priority: $0) }
+               )) {
+            Text(NSLocalizedString("priority.high", value: "Tinggi", comment: "")).tag(0)
+            Text(NSLocalizedString("priority.normal", value: "Normal", comment: "")).tag(1)
+            Text(NSLocalizedString("priority.low", value: "Rendah", comment: "")).tag(2)
+        }
+        .pickerStyle(.segmented)
     }
 
     // MARK: - Jadwal & Batas

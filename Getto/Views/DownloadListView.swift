@@ -15,7 +15,9 @@ struct DownloadListView: View {
     @ObservedObject var queue: QueueManager
     @ObservedObject var vm: DownloadListViewModel
     @Binding var selectedId: UUID?
-    @Binding var detailVisible: Bool
+
+    /// Lebar baca maksimum agar kartu tidak melar di jendela ultrawide.
+    private let contentMaxWidth: CGFloat = 920
 
     /// UndoManager asli window macOS 13: ⌘Z / Edit → Undo memanggil jalur
     /// yang sama dengan tombol "Urungkan" di toast.
@@ -27,6 +29,7 @@ struct DownloadListView: View {
     @State private var pendingDelete: [DownloadItem] = []
     @FocusState private var searchFocused: Bool
     @State private var showFilter = false
+    @Environment(\.colorScheme) private var scheme
 
     // MARK: - Undo hapus dari daftar (bukan hapus file)
     @State private var undoSnapshot: [DownloadItem] = []
@@ -52,26 +55,15 @@ struct DownloadListView: View {
             header(count: models.count)
             if vm.hasAdvancedFilters {
                 activeFilterSummary
-                    .padding(.horizontal, 18)
+                    .frame(maxWidth: contentMaxWidth)
+                    .padding(.horizontal, 16)
+                    .frame(maxWidth: .infinity)
             }
             content(models: models)
             bottomAreas(source: source)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: vm.selectionMode)
-        // MARK: searchable (⌘F asli dari sistem + CommandMenu "Find" di GettoApp)
-        .searchable(text: $vm.searchText, placement: .toolbar,
-                    prompt: Text(NSLocalizedString("search.placeholder", value: "Cari atau tempel link…", comment: "")))
-        // Jangkar fokus tak terlihat: CommandMenu Find menyalakan ini.
-        .background(
-            TextField("", text: $vm.searchText)
-                .textFieldStyle(.plain)
-                .focused($searchFocused)
-                .frame(width: 0, height: 0)
-                .opacity(0)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        )
         .onReceive(NotificationCenter.default.publisher(for: .gettoFocusSearch)) { _ in
             searchFocused = true
         }
@@ -138,33 +130,165 @@ struct DownloadListView: View {
     }
 
     private func header(count: Int) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(vm.selectionMode ? vm.selectionSubtitle() : vm.title())
-                    .font(gettoFont(20, weight: .bold, design: .rounded))
-                    .lineLimit(1)
-                Text(listSubtitle(count: count))
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-            Spacer()
-            HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(vm.selectionMode ? vm.selectionSubtitle() : vm.title())
+                        .font(gettoFont(20, weight: .bold, design: .rounded))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .allowsTightening(true)
+                    Text(listSubtitle(count: count))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                .layoutPriority(1)
+
+                Spacer(minLength: 6)
+
                 if vm.selectionMode {
                     selectionDoneButton
+                        .padding(.horizontal, 4)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(scheme == .dark ? 0.10 : 0.07), lineWidth: 1)
+                        )
                 } else {
-                    SortMenuButton(vm: vm)
-                    filterButton
-                    ForEach(DownloadLayout.allCases, id: \.self) { layout in
-                        layoutButton(layout)
+                    // Biarkan layout yang memutuskan: kontrol lengkap dipakai
+                    // selama masih muat, sehingga semua menu tetap terlihat.
+                    // Baru jatuh ke versi ringkas bila judul + tombol sempit.
+                    ViewThatFits(in: .horizontal) {
+                        headerControls
+                        compactHeaderControls
                     }
-                    selectModeButton
                 }
             }
-            .padding(3)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Color.white.opacity(0.22), lineWidth: 1))
+
+            searchField
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 16)
+        .padding(.top, 2)
+        .frame(maxWidth: contentMaxWidth)
+        .frame(maxWidth: .infinity)
+    }
+
+    private var headerControls: some View {
+        HStack(spacing: 4) {
+            SortMenuButton(vm: vm)
+            filterButton
+            ForEach(DownloadLayout.allCases, id: \.self) { layout in
+                layoutButton(layout)
+            }
+            selectModeButton
+        }
+        .padding(3)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(scheme == .dark ? 0.10 : 0.07), lineWidth: 1)
+        )
+    }
+
+    private var compactHeaderControls: some View {
+        HStack(spacing: 4) {
+            SortMenuButton(vm: vm)
+            filterButton
+            overflowMenu
+        }
+        .padding(3)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(scheme == .dark ? 0.10 : 0.07), lineWidth: 1)
+        )
+    }
+
+    private var overflowMenu: some View {
+        Menu {
+            ForEach(DownloadLayout.allCases, id: \.self) { layout in
+                Button {
+                    vm.layout = layout
+                } label: {
+                    Label(layoutHelp(layout), systemImage: layout.icon)
+                }
+            }
+            Divider()
+            Button {
+                vm.enterSelectionMode()
+            } label: {
+                Label(NSLocalizedString("select.enter", value: "Pilih unduhan", comment: ""),
+                      systemImage: "checklist")
+            }
+            .disabled(vm.selection == .history || queue.items.isEmpty)
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(gettoFont(13, weight: .medium))
+                .foregroundColor(.secondary)
+                .frame(width: 36, height: 30)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .noFocusRing()
+        .help(NSLocalizedString("toolbar.more", value: "Aksi unduhan", comment: ""))
+        .accessibilityLabel(NSLocalizedString("toolbar.more", value: "Aksi unduhan", comment: ""))
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(gettoFont(12, weight: .medium))
+                .foregroundColor(.secondary)
+                .accessibilityHidden(true)
+
+            TextField(NSLocalizedString("search.placeholder", value: "Cari atau tempel link…", comment: ""),
+                      text: $vm.searchText)
+                .textFieldStyle(.plain)
+                .font(gettoFont(12.5))
+                .focused($searchFocused)
+                .onSubmit { searchFocused = false }
+                .accessibilityLabel(NSLocalizedString("search.placeholder", value: "Cari atau tempel link…", comment: ""))
+
+            if !vm.searchText.isEmpty {
+                Button {
+                    vm.searchText = ""
+                    searchFocused = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(gettoFont(11.5))
+                        .foregroundColor(.secondary)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .noFocusRing()
+                .help(NSLocalizedString("search.clear", value: "Hapus pencarian", comment: ""))
+                .accessibilityLabel(NSLocalizedString("search.clear", value: "Hapus pencarian", comment: ""))
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 32)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(scheme == .dark ? 0.10 : 0.055))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(
+                    searchFocused ? Color.accentColor.opacity(0.75)
+                                  : Color.primary.opacity(scheme == .dark ? 0.08 : 0.06),
+                    lineWidth: searchFocused ? 1.4 : 1
+                )
+        )
+        .contentShape(Rectangle())
+        .onTapGesture { searchFocused = true }
+        .onExitCommand {
+            if !vm.searchText.isEmpty { vm.searchText = "" }
+            else { searchFocused = false }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: searchFocused)
     }
 
     @ViewBuilder
@@ -175,8 +299,10 @@ struct DownloadListView: View {
             gridContent(models)
         } else if vm.layout == .table {
             compactTable(models)
+                .frame(maxWidth: contentMaxWidth)
                 .padding(.horizontal, 16)
                 .padding(.bottom, 16)
+                .frame(maxWidth: .infinity)
         } else {
             listContent(models)
         }
@@ -184,7 +310,8 @@ struct DownloadListView: View {
 
     private func gridContent(_ models: [DownloadRowModel]) -> some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 360), spacing: 12)],
+                      spacing: 12) {
                 ForEach(models) { model in
                     DownloadTile(
                         model: model,
@@ -201,15 +328,17 @@ struct DownloadListView: View {
                     }
                 }
             }
+            .frame(maxWidth: contentMaxWidth)
             .padding(.horizontal, 16)
             .padding(.bottom, 16)
+            .frame(maxWidth: .infinity)
         }
         .scrollContentBackground(.hidden)
     }
 
     private func listContent(_ models: [DownloadRowModel]) -> some View {
         ScrollView {
-            LazyVStack(spacing: 12) {
+            LazyVStack(spacing: 10) {
                 ForEach(models) { model in
                     DownloadCard(
                         model: model,
@@ -226,8 +355,10 @@ struct DownloadListView: View {
                     }
                 }
             }
+            .frame(maxWidth: contentMaxWidth)
             .padding(.horizontal, 16)
             .padding(.bottom, 16)
+            .frame(maxWidth: .infinity)
         }
         .scrollContentBackground(.hidden)
     }
@@ -247,12 +378,18 @@ struct DownloadListView: View {
         // menutup klik kartu di bawahnya.
         if !vm.selectedIds.isEmpty && (vm.selectionMode || vm.layout == .table) && !source.isEmpty {
             selectionBar
+                .frame(maxWidth: contentMaxWidth)
                 .padding(.horizontal, 16)
                 .padding(.bottom, 14)
                 .padding(.top, 6)
+                .frame(maxWidth: .infinity)
         }
         if showUndoToast {
             undoToast
+                .frame(maxWidth: contentMaxWidth)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 14)
+                .frame(maxWidth: .infinity)
                 .task(id: undoToken) {
                     try? await Task.sleep(nanoseconds: 5_000_000_000)
                     guard !Task.isCancelled else { return }
@@ -351,7 +488,6 @@ struct DownloadListView: View {
             vm.toggleCheckId(model.id)
         } else {
             select(model)
-            detailVisible = true
         }
     }
 
@@ -709,19 +845,52 @@ struct DownloadListView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 10) {
-            Spacer()
-            Image(systemName: emptyStateIcon)
-                .font(gettoFont(40, weight: .light))
-                .foregroundColor(.secondary.opacity(0.8))
-                .accessibilityHidden(true)
+        VStack(spacing: 12) {
+            Spacer(minLength: 20)
+            ZStack {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(Color.primary.opacity(scheme == .dark ? 0.06 : 0.045))
+                    .frame(width: 76, height: 76)
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+                    .frame(width: 76, height: 76)
+                Image(systemName: emptyStateIcon)
+                    .font(gettoFont(30, weight: .light))
+                    .foregroundColor(.secondary)
+            }
+            .accessibilityHidden(true)
+
             Text(emptyStateMessage)
                 .font(.body)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
-            Spacer()
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 320)
+
+            if !isSearching {
+                Button {
+                    NotificationCenter.default.post(name: .gettoOpenAddSheet, object: nil)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "plus")
+                            .font(gettoFont(11.5, weight: .bold))
+                        Text(NSLocalizedString("menu.add", value: "Tambah Unduhan…", comment: ""))
+                            .font(gettoFont(12, weight: .semibold))
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 14)
+                    .frame(height: 30)
+                    .background(Color.accentColor.gradient, in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .noFocusRing()
+                .padding(.top, 2)
+                .help(NSLocalizedString("menu.add", value: "Tambah Unduhan…", comment: ""))
+            }
+            Spacer(minLength: 20)
         }
+        .frame(maxWidth: 420)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

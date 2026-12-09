@@ -302,13 +302,18 @@ final class LocalHTTPServer {
             let origin = rawOrigin.trimmingCharacters(in: .whitespacesAndNewlines)
             if origin.lowercased() == "null" { return false }
             let normalized = origin.hasSuffix("/") ? String(origin.dropLast()) : origin
-            let id = NativeHostInstaller.savedExtensionID
-            guard QueueManager.isValidExtensionID(id) else { return false }
-            let allowed = [
-                "chrome-extension://\(id)",
-                "moz-extension://\(id)"
-            ]
-            guard allowed.contains(normalized) else { return false }
+            if normalized.lowercased().hasPrefix("moz-extension://") {
+                // Firefox memberi UUID internal acak per pemasangan, bukan ID
+                // ekstensi, jadi tidak mungkin dicocokkan dengan ID Chrome yang
+                // tersimpan. Token tetap wajib; browser sendiri sudah membatasi
+                // pemanggil native host lewat `allowed_extensions`.
+                let uuid = String(normalized.dropFirst("moz-extension://".count))
+                guard UUID(uuidString: uuid) != nil else { return false }
+            } else {
+                let id = NativeHostInstaller.savedExtensionID
+                guard QueueManager.isValidExtensionID(id),
+                      normalized == "chrome-extension://\(id)" else { return false }
+            }
         }
 
         // `gettoEnabled` berasal dari chrome.storage dan ikut di payload.
@@ -337,15 +342,9 @@ final class LocalHTTPServer {
             return
         }
 
-        if method == "GET", path == "/ping" {
-            self.respond(conn, status: 200, json: [
-                "ok": true, "version": Self.appVersion, "transport": "http"
-            ])
-            return
-        }
-
         // Pertahanan tambahan: batasi request per koneksi dan tolak Host asing.
         // Token + Origin tetap diperiksa seperti sebelumnya di bawah.
+        // `/ping` juga melewati dua gerbang ini (dulu dijawab sebelum cek).
         guard self.allowRequest(conn) else {
             self.respond(conn, status: 429, json: ["ok": false, "message": "terlalu banyak permintaan"])
             return
@@ -353,6 +352,13 @@ final class LocalHTTPServer {
         guard self.hasValidHost(headers) else {
             Logger.log("localhttp: Host tidak sah ditolak")
             self.respond(conn, status: 403, json: ["ok": false, "message": "Host tidak sah"])
+            return
+        }
+
+        if method == "GET", path == "/ping" {
+            self.respond(conn, status: 200, json: [
+                "ok": true, "version": Self.appVersion, "transport": "http"
+            ])
             return
         }
 

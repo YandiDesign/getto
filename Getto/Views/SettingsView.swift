@@ -4,7 +4,9 @@ private func tr(_ key: String, _ fallback: String) -> String {
     NSLocalizedString(key, value: fallback, comment: "")
 }
 
-/// Jendela Pengaturan bergaya tab toolbar (macOS 13: TabView).
+/// Jendela Pengaturan: tab di toolbar, tiap tab berisi kartu bertingkat.
+/// Semua binding tetap memakai `SettingsViewModel`/`AppSettings` yang sama —
+/// perubahan hanya pada presentasi.
 struct SettingsView: View {
     @ObservedObject var vm: SettingsViewModel
     /// Mulai dari ID yang benar-benar tersimpan, bukan placeholder — kalau
@@ -21,281 +23,530 @@ struct SettingsView: View {
 
     var body: some View {
         TabView {
-            generalTab.tabItem { Label(tr("settings.tab.general", "Umum"), systemImage: "gear") }.tag(0)
-            downloadsTab.tabItem { Label(tr("settings.tab.downloads", "Unduhan"), systemImage: "arrow.down.circle") }.tag(1)
-            videoTab.tabItem { Label(tr("settings.tab.video", "Video"), systemImage: "play.rectangle") }.tag(2)
-            torrentTab.tabItem { Label(tr("settings.tab.torrent", "Torrent"), systemImage: "arrow.2.circlepath") }.tag(3)
-            networkTab.tabItem { Label(tr("settings.tab.network", "Jaringan"), systemImage: "network") }.tag(4)
-            browserTab.tabItem { Label(tr("settings.tab.browser", "Browser"), systemImage: "globe") }.tag(5)
-            advancedTab.tabItem { Label(tr("settings.tab.advanced", "Lanjutan"), systemImage: "wrench") }.tag(6)
+            generalTab
+                .tabItem { Label(tr("settings.tab.general", "Umum"), systemImage: "gearshape") }
+                .tag(0)
+            downloadsTab
+                .tabItem { Label(tr("settings.tab.downloads", "Unduhan"), systemImage: "arrow.down.circle") }
+                .tag(1)
+            videoTab
+                .tabItem { Label(tr("settings.tab.video", "Video"), systemImage: "play.rectangle") }
+                .tag(2)
+            torrentTab
+                .tabItem { Label(tr("settings.tab.torrent", "Torrent"), systemImage: "arrow.left.arrow.right.circle") }
+                .tag(3)
+            networkTab
+                .tabItem { Label(tr("settings.tab.network", "Jaringan"), systemImage: "network") }
+                .tag(4)
+            browserTab
+                .tabItem { Label(tr("settings.tab.browser", "Browser"), systemImage: "puzzlepiece.extension") }
+                .tag(5)
+            advancedTab
+                .tabItem { Label(tr("settings.tab.advanced", "Lanjutan"), systemImage: "wrench.and.screwdriver") }
+                .tag(6)
         }
         // queue.settings bisa berubah dari DetailPanel/QueueManager; jaga agar
         // salinan value di VM tetap sinkron (VM menyaring write-back -> no loop).
         .onReceive(QueueManager.shared.$settings) { newSettings in
             vm.syncFromQueue(newSettings)
         }
-        .frame(minWidth: 540, minHeight: 420)
-        .padding()
+        .frame(minWidth: 620, minHeight: 540)
     }
+
+    // MARK: - Kerangka halaman
+
+    private func page<Content: View>(_ title: String, _ subtitle: String,
+                                     icon: String, tint: Color = .accentColor,
+                                     @ViewBuilder content: () -> Content) -> some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    Image(systemName: icon)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(tint)
+                        .frame(width: 38, height: 38)
+                        .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title).font(.title3.weight(.semibold))
+                        Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.bottom, 2)
+                content()
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// Baris label + kontrol yang sejajar kanan.
+    private func row<Control: View>(_ label: String,
+                                    @ViewBuilder control: () -> Control) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(label)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            control()
+        }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func numberField(_ value: Binding<Int>, width: CGFloat = 72) -> some View {
+        TextField("0", value: value, formatter: NumberFormatter())
+            .multilineTextAlignment(.trailing)
+            .textFieldStyle(.roundedBorder)
+            .frame(width: width)
+    }
+
+    private func stepper(_ label: String, value: Binding<Int>, range: ClosedRange<Int>) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(label)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("\(value.wrappedValue)")
+                .font(.body.monospacedDigit())
+                .foregroundStyle(.secondary)
+            Stepper("", value: value, in: range)
+                .labelsHidden()
+        }
+    }
+
+    // MARK: - Umum
 
     private var generalTab: some View {
-        Form {
-            LabeledContent(tr("settings.downloadDir", "Folder unduhan")) {
-                HStack {
-                    Text(vm.settings.downloadDirectory).font(.caption).lineLimit(1).truncationMode(.middle)
-                    Button(tr("settings.choose", "Pilih…")) { chooseDownloadDir() }
-                        .noFocusRing()
-                }
-            }
-            Toggle(tr("settings.launchAtLogin", "Jalankan Getto saat login"), isOn: $vm.settings.launchAtLogin)
-            Toggle(tr("settings.firstRunNotice", "Tampilkan catatan tanggung jawab saat pertama dibuka"), isOn: $vm.settings.showFirstRunNotice)
-            Picker(tr("settings.appearance", "Tampilan"), selection: $appearance) {
-                Text(tr("settings.appearance.system", "Mengikuti sistem")).tag("system")
-                Text(tr("settings.appearance.light", "Terang")).tag("light")
-                Text(tr("settings.appearance.dark", "Gelap")).tag("dark")
-            }
-            Group {
-                Stepper("Skala antarmuka", value: $uiScale, in: 0.75...2.0, step: 0.05)
-                    .onChange(of: uiScale) { vm.settings.uiScale = $0 }
-                Text(tr("settings.uiScaleNote", "Ukuran teks & kontrol mengikuti skala; glyph tetap tajam."))
-                    .font(.caption).foregroundColor(.secondary)
-            }
-            Picker(tr("settings.language", "Bahasa"), selection: $language) {
-                Text(tr("settings.language.system", "Mengikuti sistem")).tag("system")
-                Text("Indonesia").tag("id")
-                Text("English").tag("en")
-            }
-            .onChange(of: language) { _ in
-                vm.applyLanguage(language)
-                showRestartHint = true
-            }
-            if showRestartHint {
-                HStack {
-                    Text(tr("settings.language.restart", "Bahasa diterapkan setelah aplikasi dimulai ulang."))
-                        .font(.caption).foregroundColor(.secondary)
-                    Spacer()
-                    Button(tr("settings.language.quitApply", "Keluar & Terapkan")) {
-                        NSApp.terminate(nil)
+        page(tr("settings.tab.general", "Umum"),
+             tr("settings.page.general", "Folder simpan, tampilan, dan notifikasi"),
+             icon: "gearshape") {
+            SettingsCard(tr("settings.section.location", "Lokasi & aplikasi"), icon: "folder") {
+                row(tr("settings.downloadDir", "Folder unduhan")) {
+                    HStack(spacing: 8) {
+                        Text(vm.settings.downloadDirectory)
+                            .font(.caption)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: 260, alignment: .trailing)
+                        Button(tr("settings.choose", "Pilih…")) { chooseDownloadDir() }
+                            .noFocusRing()
                     }
-                    .noFocusRing()
+                }
+                Toggle(tr("settings.launchAtLogin", "Jalankan Getto saat login"),
+                       isOn: $vm.settings.launchAtLogin)
+                Toggle(tr("settings.firstRunNotice", "Tampilkan catatan tanggung jawab saat pertama dibuka"),
+                       isOn: $vm.settings.showFirstRunNotice)
+            }
+
+            SettingsCard(tr("settings.section.appearance", "Tampilan"), icon: "paintbrush") {
+                row(tr("settings.appearance", "Tema")) {
+                    Picker("", selection: $appearance) {
+                        Text(tr("settings.appearance.system", "Mengikuti sistem")).tag("system")
+                        Text(tr("settings.appearance.light", "Terang")).tag("light")
+                        Text(tr("settings.appearance.dark", "Gelap")).tag("dark")
+                    }
+                    .labelsHidden()
+                    .frame(width: 170)
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(tr("settings.uiScale", "Skala antarmuka"))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(String(format: "%.0f%%", uiScale * 100))
+                        .font(.body.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Stepper("", value: $uiScale, in: 0.75...2.0, step: 0.05)
+                        .labelsHidden()
+                        .onChange(of: uiScale) { vm.settings.uiScale = $0 }
+                }
+                note(tr("settings.uiScaleNote", "Ukuran teks & kontrol mengikuti skala; glyph tetap tajam."))
+                Divider().opacity(0.5)
+                row(tr("settings.language", "Bahasa")) {
+                    Picker("", selection: $language) {
+                        Text(tr("settings.language.system", "Mengikuti sistem")).tag("system")
+                        Text("Indonesia").tag("id")
+                        Text("English").tag("en")
+                    }
+                    .labelsHidden()
+                    .frame(width: 170)
+                    .onChange(of: language) { _ in
+                        vm.applyLanguage(language)
+                        showRestartHint = true
+                    }
+                }
+                if showRestartHint {
+                    HStack(spacing: 8) {
+                        Text(tr("settings.language.restart", "Bahasa diterapkan setelah aplikasi dimulai ulang."))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                        Button(tr("settings.language.quitApply", "Keluar & Terapkan")) {
+                            NSApp.terminate(nil)
+                        }
+                        .noFocusRing()
+                        .controlSize(.small)
+                    }
                 }
             }
-            Group {
-                Toggle(tr("settings.notifyDone", "Notifikasi saat unduhan selesai"), isOn: $vm.settings.notifyCompleted)
-                Toggle(tr("settings.notifyFail", "Notifikasi saat unduhan gagal"), isOn: $vm.settings.notifyFailed)
-                Toggle(tr("settings.autoOpen", "Buka file otomatis setelah selesai"), isOn: $vm.settings.autoOpenCompleted)
-                Toggle(tr("settings.autoUnarchive", "Ekstrak arsip otomatis (zip/tar)"), isOn: $vm.settings.autoUnarchiveCompleted)
-                Toggle(tr("settings.organize", "Rapikan ke folder per kategori"), isOn: $vm.settings.organizeByCategory)
-                Toggle(tr("settings.shutdown", "Matikan komputer saat semua unduhan selesai"), isOn: $vm.settings.shutdownWhenDone)
+
+            SettingsCard(tr("settings.section.notifications", "Notifikasi & tindakan"), icon: "bell") {
+                Toggle(tr("settings.notifyDone", "Notifikasi saat unduhan selesai"),
+                       isOn: $vm.settings.notifyCompleted)
+                Toggle(tr("settings.notifyFail", "Notifikasi saat unduhan gagal"),
+                       isOn: $vm.settings.notifyFailed)
+                Toggle(tr("settings.autoOpen", "Buka file otomatis setelah selesai"),
+                       isOn: $vm.settings.autoOpenCompleted)
+                Toggle(tr("settings.autoUnarchive", "Ekstrak arsip otomatis (zip/tar)"),
+                       isOn: $vm.settings.autoUnarchiveCompleted)
+                Toggle(tr("settings.organize", "Rapikan ke folder per kategori"),
+                       isOn: $vm.settings.organizeByCategory)
+                Toggle(tr("settings.shutdown", "Matikan komputer saat semua unduhan selesai"),
+                       isOn: $vm.settings.shutdownWhenDone)
+                note(tr("settings.shutdownNote", "Komputer dimatikan 60 detik setelah selesai (bisa dibatalkan dengan menambah unduhan). Butuh izin Aksesibilitas saat pertama dipakai."))
             }
-            Text(tr("settings.shutdownNote", "Komputer dimatikan 60 detik setelah selesai (bisa dibatalkan dengan menambah unduhan). Butuh izin Aksesibilitas saat pertama dipakai."))
-                .font(.caption).foregroundColor(.secondary)
-            Text(tr("settings.privacy", "Getto tidak mengirim data apa pun ke server pihak ketiga."))
-                .font(.caption).foregroundColor(.secondary)
+
+            note(tr("settings.privacy", "Getto tidak mengirim data apa pun ke server pihak ketiga."))
         }
     }
+
+    // MARK: - Unduhan
 
     private var downloadsTab: some View {
-        Form {
-            Stepper(String(format: tr("settings.concurrent", "Unduhan bersamaan: %d"), vm.settings.maxConcurrentDownloads), value: $vm.settings.maxConcurrentDownloads, in: 1...10)
-            Stepper(String(format: tr("settings.segments", "Segmen per file: %d"), vm.settings.segmentsPerDownload), value: $vm.settings.segmentsPerDownload, in: 1...16)
-            Stepper(String(format: tr("settings.retry", "Retry unduhan gagal: %d kali"), vm.settings.maxRetryAttempts), value: $vm.settings.maxRetryAttempts, in: 0...5)
-            Stepper(String(format: tr("settings.engineRetry", "Retry mesin gagal: %d kali"), vm.settings.maxEngineRetryAttempts), value: $vm.settings.maxEngineRetryAttempts, in: 0...5)
-            HStack {
-                Text(tr("settings.speedLimit", "Batas kecepatan global (KB/s, 0 = tanpa batas)"))
-                TextField("0", value: nonNegativeInt($vm.settings.globalSpeedLimitKBps), formatter: NumberFormatter())
-                    .frame(width: 80)
+        page(tr("settings.tab.downloads", "Unduhan"),
+             tr("settings.page.downloads", "Paralelisme, percobaan ulang, dan batas kecepatan"),
+             icon: "arrow.down.circle") {
+            SettingsCard(tr("settings.section.parallel", "Paralelisme"), icon: "square.stack.3d.down.right") {
+                stepper(String(format: tr("settings.concurrent", "Unduhan bersamaan: %d"), vm.settings.maxConcurrentDownloads),
+                        value: $vm.settings.maxConcurrentDownloads, range: 1...10)
+                stepper(String(format: tr("settings.segments", "Segmen per file: %d"), vm.settings.segmentsPerDownload),
+                        value: $vm.settings.segmentsPerDownload, range: 1...16)
             }
-            Toggle(tr("settings.scheduleBandwidth", "Jadwalkan batas kecepatan per jam"), isOn: $vm.settings.bandwidthScheduleEnabled)
-            if vm.settings.bandwidthScheduleEnabled {
-                Group {
-                    HStack {
-                        Text(tr("settings.window", "Jendela (jam 0–23)"))
-                        TextField("0", value: clampedInt($vm.settings.bandwidthStartHour, 0...23), formatter: NumberFormatter()).frame(width: 46)
-                        Text("→")
-                        TextField("0", value: clampedInt($vm.settings.bandwidthEndHour, 0...23), formatter: NumberFormatter()).frame(width: 46)
-                        Spacer()
-                        Text(tr("settings.limit", "Batas KB/s"))
-                        TextField("0", value: nonNegativeInt($vm.settings.scheduledSpeedLimitKBps), formatter: NumberFormatter()).frame(width: 70)
+
+            SettingsCard(tr("settings.section.retries", "Percobaan ulang"), icon: "arrow.clockwise") {
+                stepper(String(format: tr("settings.retry", "Retry unduhan gagal: %d kali"), vm.settings.maxRetryAttempts),
+                        value: $vm.settings.maxRetryAttempts, range: 0...5)
+                stepper(String(format: tr("settings.engineRetry", "Retry mesin gagal: %d kali"), vm.settings.maxEngineRetryAttempts),
+                        value: $vm.settings.maxEngineRetryAttempts, range: 0...5)
+                note(tr("settings.retriesNote", "Retry unduhan mengulang satu berkas; retry mesin menyalakan ulang aria2 setelah gagal total."))
+            }
+
+            SettingsCard(tr("settings.section.speed", "Kecepatan"), icon: "speedometer") {
+                row(tr("settings.speedLimit", "Batas kecepatan global (KB/s, 0 = tanpa batas)")) {
+                    numberField(nonNegativeInt($vm.settings.globalSpeedLimitKBps), width: 78)
+                }
+                Toggle(tr("settings.scheduleBandwidth", "Jadwalkan batas kecepatan per jam"),
+                       isOn: $vm.settings.bandwidthScheduleEnabled)
+                if vm.settings.bandwidthScheduleEnabled {
+                    row(tr("settings.window", "Jendela (jam 0–23)")) {
+                        HStack(spacing: 6) {
+                            TextField("0", value: clampedInt($vm.settings.bandwidthStartHour, 0...23), formatter: NumberFormatter())
+                                .multilineTextAlignment(.trailing)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 46)
+                            Text("→").foregroundStyle(.secondary)
+                            TextField("0", value: clampedInt($vm.settings.bandwidthEndHour, 0...23), formatter: NumberFormatter())
+                                .multilineTextAlignment(.trailing)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 46)
+                            Text(tr("settings.limit", "Batas KB/s"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(.leading, 6)
+                            TextField("0", value: nonNegativeInt($vm.settings.scheduledSpeedLimitKBps), formatter: NumberFormatter())
+                                .multilineTextAlignment(.trailing)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 68)
+                        }
                     }
-                    Text(tr("settings.windowNote", "Contoh 23 → 7 berarti malam sampai pagi. Mode lambat selalu mengalahkan jadwal."))
-                        .font(.caption).foregroundColor(.secondary)
+                    note(tr("settings.windowNote", "Contoh 23 → 7 berarti malam sampai pagi. Mode lambat selalu mengalahkan jadwal."))
                 }
             }
-            Picker(tr("settings.ifExists", "Jika file sudah ada"), selection: $vm.settings.duplicateBehavior) {
-                Text(tr("settings.exists.rename", "Ganti nama")).tag("rename")
-                Text(tr("settings.exists.overwrite", "Timpa")).tag("overwrite")
-                Text(tr("settings.exists.skip", "Lewati")).tag("skip")
+
+            SettingsCard(tr("settings.section.duplicates", "Nama berkas bentrok"), icon: "doc.on.doc") {
+                row(tr("settings.ifExists", "Jika file sudah ada")) {
+                    Picker("", selection: $vm.settings.duplicateBehavior) {
+                        Text(tr("settings.exists.rename", "Ganti nama")).tag("rename")
+                        Text(tr("settings.exists.overwrite", "Timpa")).tag("overwrite")
+                        Text(tr("settings.exists.skip", "Lewati")).tag("skip")
+                    }
+                    .labelsHidden()
+                    .frame(width: 150)
+                }
             }
         }
     }
+
+    // MARK: - Video
 
     private var videoTab: some View {
-        Form { videoTabContent }
-            .onAppear { vm.checkYtDlpVersion() }
-    }
-
-    private var videoTabContent: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Picker(tr("settings.defQuality", "Kualitas default"), selection: $vm.settings.defaultQuality) {
-                ForEach(MediaQuality.allCases, id: \.self) { q in Text(q.label).tag(q) }
-            }
-            Picker(tr("settings.defContainer", "Format default"), selection: $vm.settings.defaultContainer) {
-                ForEach(MediaVideoContainer.allCases, id: \.self) { c in Text(c.rawValue.uppercased()).tag(c) }
-            }
-            Picker(tr("settings.defCodec", "Codec video default"), selection: $vm.settings.defaultVideoCodec) {
-                ForEach(MediaVideoCodec.allCases, id: \.self) { v in Text(v.label).tag(v) }
-            }
-            Picker(tr("settings.audioFormat", "Format audio"), selection: $vm.settings.defaultAudioFormat) {
-                ForEach(MediaAudioFormat.allCases, id: \.self) { a in Text(a.rawValue.uppercased()).tag(a) }
-            }
-            Toggle(tr("settings.audioOnlyDefault", "Audio saja sebagai default"), isOn: $vm.settings.defaultAudioOnly)
-            Toggle(tr("settings.includeVideoID", "Tambahkan ID video di nama file"), isOn: $vm.settings.includeVideoIDInFilename)
-                .help(tr("settings.includeVideoID.note", "Contoh: Judul Video [dQw4w9WgXcQ].mp4. Matikan agar nama file hanya judul."))
-
-            Picker(tr("settings.cookiesFromBrowser", "Cookie browser otomatis (video)"), selection: $vm.settings.cookiesFromBrowser) {
-                Text(tr("settings.cookiesFromBrowser.off", "Mati")).tag("")
-                Text("Chrome").tag("chrome")
-                Text("Chromium").tag("chromium")
-                Text("Brave").tag("brave")
-                Text("Edge").tag("edge")
-                Text("Firefox").tag("firefox")
-                Text("Safari").tag("safari")
-            }
-            Text(tr("settings.cookiesFromBrowser.note", "Untuk link yang ditempel manual (tanpa lewat ekstensi). Butuh akses keychain sekali."))
-                .font(.caption).foregroundColor(.secondary)
-            HStack {
-                Text(tr("settings.defaultSubtitle", "Bahasa subtitle default"))
-                    .frame(width: 170, alignment: .leading)
-                TextField(tr("add.subtitleHint", "mis. id,en"), text: Binding(
-                    get: { vm.settings.defaultSubtitleLangs.joined(separator: ",") },
-                    set: { value in
-                        vm.settings.defaultSubtitleLangs = value
-                            .components(separatedBy: ",")
-                            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-                            .filter { !$0.isEmpty }
+        page(tr("settings.tab.video", "Video"),
+             tr("settings.page.video", "Kualitas, format, dan subtitle default"),
+             icon: "play.rectangle") {
+            SettingsCard(tr("settings.section.quality", "Kualitas & format"), icon: "film") {
+                row(tr("settings.defQuality", "Kualitas default")) {
+                    Picker("", selection: $vm.settings.defaultQuality) {
+                        ForEach(MediaQuality.allCases, id: \.self) { q in Text(q.label).tag(q) }
                     }
-                ))
-                .textFieldStyle(.roundedBorder)
-                Toggle(tr("add.embed", "Embed"), isOn: $vm.settings.defaultEmbedSubtitle)
+                    .labelsHidden()
+                    .frame(width: 170)
+                }
+                row(tr("settings.defContainer", "Format default")) {
+                    Picker("", selection: $vm.settings.defaultContainer) {
+                        ForEach(MediaVideoContainer.allCases, id: \.self) { c in Text(c.rawValue.uppercased()).tag(c) }
+                    }
+                    .labelsHidden()
+                    .frame(width: 170)
+                }
+                row(tr("settings.defCodec", "Codec video default")) {
+                    Picker("", selection: $vm.settings.defaultVideoCodec) {
+                        ForEach(MediaVideoCodec.allCases, id: \.self) { v in Text(v.label).tag(v) }
+                    }
+                    .labelsHidden()
+                    .frame(width: 170)
+                }
+                row(tr("settings.audioFormat", "Format audio")) {
+                    Picker("", selection: $vm.settings.defaultAudioFormat) {
+                        ForEach(MediaAudioFormat.allCases, id: \.self) { a in Text(a.rawValue.uppercased()).tag(a) }
+                    }
+                    .labelsHidden()
+                    .frame(width: 170)
+                }
+                Toggle(tr("settings.audioOnlyDefault", "Audio saja sebagai default"),
+                       isOn: $vm.settings.defaultAudioOnly)
             }
-            engineUpdateRow
+
+            SettingsCard(tr("settings.section.naming", "Nama berkas"), icon: "textformat") {
+                Toggle(tr("settings.includeVideoID", "Tambahkan ID video di nama file"),
+                       isOn: $vm.settings.includeVideoIDInFilename)
+                    .help(tr("settings.includeVideoID.note", "Contoh: Judul Video [dQw4w9WgXcQ].mp4. Matikan agar nama file hanya judul."))
+            }
+
+            SettingsCard(tr("settings.section.cookies", "Cookie & subtitle"), icon: "key") {
+                row(tr("settings.cookiesFromBrowser", "Cookie browser otomatis (video)")) {
+                    Picker("", selection: $vm.settings.cookiesFromBrowser) {
+                        Text(tr("settings.cookiesFromBrowser.off", "Mati")).tag("")
+                        Text("Chrome").tag("chrome")
+                        Text("Chromium").tag("chromium")
+                        Text("Brave").tag("brave")
+                        Text("Edge").tag("edge")
+                        Text("Firefox").tag("firefox")
+                        Text("Safari").tag("safari")
+                    }
+                    .labelsHidden()
+                    .frame(width: 170)
+                }
+                note(tr("settings.cookiesFromBrowser.note", "Untuk link yang ditempel manual (tanpa lewat ekstensi). Butuh akses keychain sekali."))
+                Divider().opacity(0.5)
+                row(tr("settings.defaultSubtitle", "Bahasa subtitle default")) {
+                    HStack(spacing: 8) {
+                        TextField(tr("add.subtitleHint", "mis. id,en"), text: Binding(
+                            get: { vm.settings.defaultSubtitleLangs.joined(separator: ",") },
+                            set: { value in
+                                vm.settings.defaultSubtitleLangs = value
+                                    .components(separatedBy: ",")
+                                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                                    .filter { !$0.isEmpty }
+                            }
+                        ))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 110)
+                        Toggle(tr("add.embed", "Embed"), isOn: $vm.settings.defaultEmbedSubtitle)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+                }
+            }
+
+            SettingsCard(tr("settings.section.engine", "Mesin yt-dlp"), icon: "gearshape.2") {
+                engineUpdateRow
+            }
         }
+        .onAppear { vm.checkYtDlpVersion() }
     }
 
     private var engineUpdateRow: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
                 Button(tr("settings.updateEngine", "Perbarui mesin yt-dlp")) { vm.updateYtDlp() }
                     .noFocusRing()
                     .disabled(vm.isUpdatingEngine)
                 if vm.isUpdatingEngine {
                     ProgressView()
+                        .controlSize(.small)
                         .accessibilityLabel(tr("settings.updateEngine.running", "Memperbarui yt-dlp…"))
                 }
                 Text(vm.ytDlpVersion)
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .textSelection(.enabled)
+                Spacer(minLength: 0)
             }
             if let engineError = vm.engineError {
                 Text(engineError)
                     .font(.caption)
-                    .foregroundColor(.red)
+                    .foregroundStyle(.red)
                     .lineLimit(2)
             }
         }
     }
 
+    // MARK: - Torrent
+
     private var torrentTab: some View {
-        Form {
-            HStack {
-                Text(tr("settings.inPort", "Port masuk"))
-                TextField("port", value: torrentPortBinding, formatter: NumberFormatter()).frame(width: 80)
+        page(tr("settings.tab.torrent", "Torrent"),
+             tr("settings.page.torrent", "Port, batas kecepatan, dan seeding"),
+             icon: "arrow.left.arrow.right.circle") {
+            SettingsCard(tr("settings.section.connection", "Koneksi"), icon: "network") {
+                row(tr("settings.inPort", "Port masuk")) {
+                    TextField("port", value: torrentPortBinding, formatter: NumberFormatter())
+                        .multilineTextAlignment(.trailing)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 78)
+                }
+                if portInputError {
+                    Text(tr("err.badTorrentPort", "Port torrent tidak valid (harus 1–65535)."))
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                }
+                Toggle(tr("settings.dht", "DHT"), isOn: $vm.settings.torrentDHT)
+                Toggle(tr("settings.pex", "Peer Exchange (PEX)"), isOn: $vm.settings.torrentPEX)
+                Toggle(tr("settings.encryption", "Enkripsi"), isOn: $vm.settings.torrentEncryption)
             }
-            if portInputError {
-                Text(tr("err.badTorrentPort", "Port torrent tidak valid (harus 1–65535)."))
-                    .font(.caption2).foregroundColor(.red)
+
+            SettingsCard(tr("settings.section.speed", "Kecepatan"), icon: "speedometer") {
+                row(tr("settings.dlLimit", "Batas unduh (KB/s, 0 = tanpa batas)")) {
+                    numberField(nonNegativeInt($vm.settings.torrentDownloadLimitKBps), width: 78)
+                }
+                row(tr("settings.ulLimit", "Batas unggah (KB/s, 0 = tanpa batas)")) {
+                    numberField(nonNegativeInt($vm.settings.torrentUploadLimitKBps), width: 78)
+                }
             }
-            HStack {
-                Text(tr("settings.dlLimit", "Batas unduh (KB/s, 0 = tanpa batas)"))
-                TextField("0", value: nonNegativeInt($vm.settings.torrentDownloadLimitKBps), formatter: NumberFormatter()).frame(width: 80)
+
+            SettingsCard(tr("settings.section.seeding", "Seeding & integrasi sistem"), icon: "lock.shield") {
+                row(tr("settings.seedRatio", "Batas rasio seeding")) {
+                    TextField("1.0", value: nonNegativeDouble($vm.settings.torrentSeedRatioLimit), formatter: NumberFormatter())
+                        .multilineTextAlignment(.trailing)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 78)
+                }
+                Divider().opacity(0.5)
+                Toggle(tr("settings.handleMagnet", "Tangani magnet link"),
+                       isOn: $vm.settings.handleMagnetLinksEnabled)
+                Toggle(tr("settings.handleTorrent", "Tangani file .torrent"),
+                       isOn: $vm.settings.handleTorrentFilesEnabled)
             }
-            HStack {
-                Text(tr("settings.ulLimit", "Batas unggah (KB/s, 0 = tanpa batas)"))
-                TextField("0", value: nonNegativeInt($vm.settings.torrentUploadLimitKBps), formatter: NumberFormatter()).frame(width: 80)
-            }
-            Toggle(tr("DHT", "DHT"), isOn: $vm.settings.torrentDHT)
-            Toggle(tr("settings.pex", "Peer Exchange (PEX)"), isOn: $vm.settings.torrentPEX)
-            Toggle(tr("settings.encryption", "Enkripsi"), isOn: $vm.settings.torrentEncryption)
-            HStack {
-                Text(tr("settings.seedRatio", "Batas rasio seeding"))
-                TextField("1.0", value: nonNegativeDouble($vm.settings.torrentSeedRatioLimit), formatter: NumberFormatter()).frame(width: 80)
-            }
-            Toggle(tr("settings.handleMagnet", "Tangani magnet link"), isOn: $vm.settings.handleMagnetLinksEnabled)
-            Toggle(tr("settings.handleTorrent", "Tangani file .torrent"), isOn: $vm.settings.handleTorrentFilesEnabled)
         }
     }
+
+    // MARK: - Jaringan
 
     private var networkTab: some View {
-        Form {
-            TextField(tr("settings.cookies", "Cookie"), text: $vm.settings.cookies)
-            HStack {
-                TextField(tr("settings.username", "Username (basic auth)"), text: $vm.settings.httpUsername)
-                SecureField(tr("settings.password", "Password"), text: $vm.settings.httpPassword)
+        page(tr("settings.tab.network", "Jaringan"),
+             tr("settings.page.network", "Autentikasi HTTP dan proxy"),
+             icon: "network") {
+            SettingsCard(tr("settings.section.auth", "Autentikasi"), icon: "person.badge.key") {
+                row(tr("settings.cookies", "Cookie")) {
+                    TextField("", text: $vm.settings.cookies)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 280)
+                }
+                row(tr("settings.username", "Username (basic auth)")) {
+                    TextField("", text: $vm.settings.httpUsername)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 220)
+                }
+                row(tr("settings.password", "Password")) {
+                    SecureField("", text: $vm.settings.httpPassword)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 220)
+                }
+                note(tr("settings.headersNote", "Header kustom per unduhan diisi lewat sheet Tambah → Lanjutan."))
             }
-            Text(tr("settings.headersNote", "Header kustom per unduhan diisi lewat sheet Tambah → Lanjutan."))
-                .font(.caption).foregroundColor(.secondary)
-            Divider()
-            Toggle(tr("settings.proxyEnable", "Gunakan proxy (HTTP/SOCKS)"), isOn: $vm.settings.proxyEnabled)
-            TextField(tr("settings.proxyAddress", "Alamat proxy, cth. socks5://127.0.0.1:1080"), text: $vm.settings.proxyAddress)
-                .font(.caption).textSelection(.enabled)
-                .disabled(!vm.settings.proxyEnabled)
-            Text(tr("settings.proxyNote", "Berlaku untuk unduhan baru. Kosongkan alamat untuk memakai proxy sistem."))
-                .font(.caption).foregroundColor(.secondary)
+
+            SettingsCard(tr("settings.section.proxy", "Proxy"), icon: "globe.europe.africa") {
+                Toggle(tr("settings.proxyEnable", "Gunakan proxy (HTTP/SOCKS)"),
+                       isOn: $vm.settings.proxyEnabled)
+                TextField(tr("settings.proxyAddress", "Alamat proxy, cth. socks5://127.0.0.1:1080"),
+                          text: $vm.settings.proxyAddress)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.callout)
+                    .textSelection(.enabled)
+                    .disabled(!vm.settings.proxyEnabled)
+                note(tr("settings.proxyNote", "Berlaku untuk unduhan baru. Kosongkan alamat untuk memakai proxy sistem."))
+            }
         }
     }
 
+    // MARK: - Browser
+
     private var browserTab: some View {
-        Form {
-            LabeledContent(tr("settings.extStatus", "Status ekstensi"), value: vm.nativeHostStatus)
-            LabeledContent(tr("browser.firefox", "Firefox"),
-                           value: vm.firefoxInstalled
-                               ? tr("browser.installed", "Terpasang")
-                               : tr("browser.notInstalled", "Belum dipasang"))
-            TextField(tr("settings.extID", "ID Ekstensi Chrome"), text: $extensionID).font(.caption).textSelection(.enabled)
-            HStack {
-                Button(tr("settings.install", "Pasang integrasi")) {
-                    vm.installNativeHost(extensionID: extensionID)
+        page(tr("settings.tab.browser", "Browser"),
+             tr("settings.page.browser", "Sambungkan ekstensi Chrome dan Firefox"),
+             icon: "puzzlepiece.extension") {
+            SettingsCard(tr("settings.section.status", "Status integrasi"), icon: "checkmark.seal") {
+                row(tr("settings.extStatus", "Host native")) {
+                    Text(vm.nativeHostStatus)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                .noFocusRing()
-                .disabled(!QueueManager.isValidExtensionID(extensionID))
-                if let folder = extensionFolderURL {
-                    Button(tr("settings.openFolder", "Buka folder ekstensi")) {
-                        NSWorkspace.shared.open(folder)
+                row(tr("browser.firefox", "Firefox")) {
+                    Text(vm.firefoxInstalled
+                         ? tr("browser.installed", "Terpasang")
+                         : tr("browser.notInstalled", "Belum dipasang"))
+                        .font(.callout)
+                        .foregroundStyle(vm.firefoxInstalled ? Color.green : Color.secondary)
+                }
+            }
+
+            SettingsCard(tr("settings.section.install", "ID ekstensi & pemasangan"), icon: "link") {
+                row(tr("settings.extID", "ID Ekstensi Chrome")) {
+                    TextField("", text: $extensionID)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                        .frame(maxWidth: 300)
+                }
+                HStack(spacing: 8) {
+                    Button(tr("settings.install", "Pasang integrasi")) {
+                        vm.installNativeHost(extensionID: extensionID)
                     }
                     .noFocusRing()
-                } else {
-                    Button(tr("settings.openFolder", "Buka folder ekstensi")) { }
-                        .disabled(true)
-                        .help(tr("settings.openFolder.missing", "Folder chrome-extension tidak dibundel dalam aplikasi ini."))
+                    .disabled(!QueueManager.isValidExtensionID(extensionID))
+                    if let folder = extensionFolderURL {
+                        Button(tr("settings.openFolder", "Buka folder ekstensi")) {
+                            NSWorkspace.shared.open(folder)
+                        }
+                        .noFocusRing()
+                    } else {
+                        Button(tr("settings.openFolder", "Buka folder ekstensi")) { }
+                            .disabled(true)
+                            .help(tr("settings.openFolder.missing", "Folder chrome-extension tidak dibundel dalam aplikasi ini."))
+                    }
+                    Spacer(minLength: 0)
                 }
+                if !vm.installResult.isEmpty {
+                    Text(String(format: tr("settings.installedBrowsers", "Terpasang untuk: %@"),
+                                vm.installResult.joined(separator: ", ")))
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                }
+                if let err = vm.installError {
+                    Text(err).font(.caption).foregroundStyle(.red)
+                }
+                if extensionFolderURL == nil {
+                    note(tr("settings.openFolder.missing", "Folder chrome-extension tidak dibundel dalam aplikasi ini."))
+                }
+                Divider().opacity(0.5)
+                note(tr("settings.browserHelp", "Pasang ekstensi: chrome://extensions → Developer mode → Load unpacked → pilih folder chrome-extension. Masukkan ID ekstensi ke kolom di atas, lalu klik Pasang integrasi."))
             }
-            if !vm.installResult.isEmpty {
-                Text(String(format: tr("settings.installedBrowsers", "Terpasang untuk: %@"),
-                            vm.installResult.joined(separator: ", ")))
-                    .font(.caption).foregroundColor(.green)
-            }
-            if let err = vm.installError {
-                Text(err).font(.caption).foregroundColor(.red)
-            }
-            if extensionFolderURL == nil {
-                Text(tr("settings.openFolder.missing", "Folder chrome-extension tidak dibundel dalam aplikasi ini."))
-                    .font(.caption).foregroundColor(.secondary)
-            }
-            Text(tr("settings.browserHelp", "Pasang ekstensi: chrome://extensions → Developer mode → Load unpacked → pilih folder chrome-extension. Masukkan ID ekstensi ke kolom di atas, lalu klik Pasang integrasi."))
-                .font(.caption).foregroundColor(.secondary)
         }
         .onAppear {
             vm.refreshNativeHostStatus()
@@ -303,53 +554,74 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: - Lanjutan
+
     private var advancedTab: some View {
-        Form {
-            Button(tr("settings.showLog", "Tampilkan Log")) { Logger.revealLog() }
-                .noFocusRing()
-            Button(showInlineLog
-                   ? tr("settings.hideInlineLog", "Sembunyikan Log")
-                   : tr("settings.showInlineLog", "Lihat Log di Aplikasi")) {
-                showInlineLog.toggle()
-            }
-            .noFocusRing()
-            if showInlineLog {
-                ScrollView {
-                    Text(verbatim: Logger.recentLines().isEmpty
-                         ? tr("settings.logEmpty", "Belum ada log.")
-                         : Logger.recentLines())
-                        .font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+        page(tr("settings.tab.advanced", "Lanjutan"),
+             tr("settings.page.advanced", "Diagnostik, penamaan, dan pemeliharaan"),
+             icon: "wrench.and.screwdriver") {
+            SettingsCard(tr("settings.section.diagnostics", "Diagnostik"), icon: "stethoscope") {
+                HStack(spacing: 8) {
+                    Button(tr("settings.showLog", "Tampilkan Log")) { Logger.revealLog() }
+                        .noFocusRing()
+                    Button(showInlineLog
+                           ? tr("settings.hideInlineLog", "Sembunyikan Log")
+                           : tr("settings.showInlineLog", "Lihat Log di Aplikasi")) {
+                        showInlineLog.toggle()
+                    }
+                    .noFocusRing()
+                    Spacer(minLength: 0)
                 }
-                .frame(height: 180)
-                .padding(8)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
-            }
-            TextField(tr("settings.template", "Template nama file (opsional)"), text: $vm.settings.filenameTemplate)
-            Text(tr("settings.templateNote", "Placeholder: {filename}, {title}, {site}, {date}, {quality}, {id}."))
-                .font(.caption).foregroundColor(.secondary)
-            Button(tr("settings.clearHistory", "Hapus riwayat unduhan")) {
-                QueueManager.shared.clearHistory()
-            }
-            .noFocusRing()
-            Button(tr("settings.resetQueue", "Reset antrean (hapus semua)")) {
-                showResetConfirm = true
-            }
-            .noFocusRing()
-            .confirmationDialog(tr("settings.resetQueue", "Reset antrean (hapus semua)"), isPresented: $showResetConfirm) {
-                Button(tr("settings.resetQueue.files", "Hapus semua + file"), role: .destructive) {
-                    QueueManager.shared.resetAll(deleteFiles: true)
+                if showInlineLog {
+                    ScrollView {
+                        Text(verbatim: Logger.recentLines().isEmpty
+                             ? tr("settings.logEmpty", "Belum ada log.")
+                             : Logger.recentLines())
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(height: 180)
+                    .padding(8)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
-                Button(tr("settings.resetQueue.listOnly", "Hapus dari daftar saja")) {
-                    QueueManager.shared.resetAll(deleteFiles: false)
-                }
-                Button(tr("common.cancel", "Batal"), role: .cancel) {}
-            } message: {
-                Text(tr("settings.resetQueue.confirm", "Hapus seluruh antrean? Tindakan ini tidak bisa dibatalkan."))
             }
-            Text(tr("settings.sandboxNote", "Sandbox: nonaktif. Hardened Runtime: aktif. Binary pendukung ditandatangani di dalam bundle."))
-                .font(.caption).foregroundColor(.secondary)
+
+            SettingsCard(tr("settings.section.naming", "Penamaan berkas"), icon: "textformat") {
+                TextField(tr("settings.template", "Template nama file (opsional)"),
+                          text: $vm.settings.filenameTemplate)
+                    .textFieldStyle(.roundedBorder)
+                note(tr("settings.templateNote", "Placeholder: {filename}, {title}, {site}, {date}, {quality}, {id}."))
+            }
+
+            SettingsCard(tr("settings.section.maintenance", "Pemeliharaan"), icon: "exclamationmark.triangle") {
+                row(tr("settings.historyLabel", "Riwayat unduhan")) {
+                    Button(tr("settings.clearHistory", "Hapus riwayat unduhan")) {
+                        QueueManager.shared.clearHistory()
+                    }
+                    .noFocusRing()
+                }
+                row(tr("settings.queueLabel", "Antrean")) {
+                    Button(tr("settings.resetQueue", "Reset antrean (hapus semua)")) {
+                        showResetConfirm = true
+                    }
+                    .noFocusRing()
+                    .tint(.red)
+                }
+                .confirmationDialog(tr("settings.resetQueue", "Reset antrean (hapus semua)"), isPresented: $showResetConfirm) {
+                    Button(tr("settings.resetQueue.files", "Hapus semua + file"), role: .destructive) {
+                        QueueManager.shared.resetAll(deleteFiles: true)
+                    }
+                    Button(tr("settings.resetQueue.listOnly", "Hapus dari daftar saja")) {
+                        QueueManager.shared.resetAll(deleteFiles: false)
+                    }
+                    Button(tr("common.cancel", "Batal"), role: .cancel) {}
+                } message: {
+                    Text(tr("settings.resetQueue.confirm", "Hapus seluruh antrean? Tindakan ini tidak bisa dibatalkan."))
+                }
+            }
+
+            note(tr("settings.sandboxNote", "Sandbox: nonaktif. Hardened Runtime: aktif. Binary pendukung ditandatangani di dalam bundle."))
         }
     }
 
@@ -406,5 +678,42 @@ struct SettingsView: View {
         if panel.runModal() == .OK, let url = panel.url {
             vm.settings.downloadDirectory = url.path
         }
+    }
+}
+
+// MARK: - Kartu
+
+/// Kartu bergaya "glass": judul kecil berikon, lalu isi baris pengaturan.
+private struct SettingsCard<Content: View>: View {
+    let title: String
+    let icon: String
+    let content: Content
+
+    init(_ title: String, icon: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.icon = icon
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label(title, systemImage: icon)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 10) {
+                content
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(.ultraThinMaterial)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08))
+        )
     }
 }

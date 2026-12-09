@@ -67,7 +67,12 @@ final class QueueManager: ObservableObject {
     private var saveWorkItem: DispatchWorkItem?
     private var pathMonitor: NWPathMonitor?
     private var wasOffline = false
-    private var runningCount: Int { items.filter { $0.status == .downloading }.count }
+    /// Item yang benar-benar memakai slot mesin. Torrent yang sedang seeding
+    /// juga memakai slot, jadi harus ikut dihitung (dulu tidak, sehingga
+    /// batas unduhan bersamaan bisa terlampaui).
+    private var runningCount: Int {
+        items.filter { $0.status == .downloading || $0.status == .seeding }.count
+    }
 
     private let store: any PersistenceStoring
 
@@ -521,7 +526,9 @@ final class QueueManager: ObservableObject {
         let itemId = item.id
         let itemHeaders = headers
         probeTasks[itemId] = Task { () -> ProbeInfo in
+            await QueueManager.probeLimiter.acquire()
             let info = await self.probeHEADInfo(urlString: url, headers: itemHeaders)
+            await QueueManager.probeLimiter.release()
             mainRun {
                 // Update UI saja (rename hanya selagi queued/belum jalan).
                 if let idx = self.items.firstIndex(where: { $0.id == itemId }),
@@ -728,6 +735,28 @@ final class QueueManager: ObservableObject {
     }
     private var probeTasks: [UUID: Task<ProbeInfo, Never>] = [:]
 
+    /// Batasi probe HEAD/GET metadata yang berjalan bersamaan. Menempel 200
+    /// link dulu memicu 200 request serentak ke server yang sama.
+    private actor ProbeLimiter {
+        private let limit: Int
+        private var active = 0
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+        init(limit: Int) { self.limit = limit }
+        func acquire() async {
+            if active < limit { active += 1; return }
+            await withCheckedContinuation { waiters.append($0) }
+            active += 1
+        }
+        func release() {
+            active = max(0, active - 1)
+            if let next = waiters.first {
+                waiters.removeFirst()
+                next.resume()
+            }
+        }
+    }
+    private static let probeLimiter = ProbeLimiter(limit: 5)
+
     /// Parse Content-Disposition → nama file (dukung RFC 5987 filename*).
     /// Murni (bisa diuji).
     nonisolated static func filenameFromContentDisposition(_ cd: String) -> String? {
@@ -779,15 +808,16 @@ final class QueueManager: ObservableObject {
                 return info
             }
         } catch { /* lanjut ke fallback GET */ }
-        // Fallback: GET 1 byte pertama — hanya header responsnya yang dibaca,
-        // bodi tidak pernah di-buffer (aman untuk file besar).
+        // Fallback: GET 1 byte pertama — hanya header responsnya yang dibaca.
+        // `data(for:)` dipakai (bukan `bytes(for:)`) karena AsyncBytes harus
+        // diiterasi; kalau tidak, task tidak dikonsumsi dan koneksi menggantung.
         var get = URLRequest(url: url)
         get.httpMethod = "GET"
         get.timeoutInterval = 10
         get.setValue("bytes=0-0", forHTTPHeaderField: "Range")
         for (k, v) in headers { get.setValue(v, forHTTPHeaderField: k) }
         do {
-            let (_, resp) = try await URLSession.shared.bytes(for: get)
+            let (_, resp) = try await URLSession.shared.data(for: get)
             guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
                 return ProbeInfo()
             }
@@ -977,6 +1007,10 @@ final class QueueManager: ObservableObject {
             retryTasks[items[idx].id]?.cancel()
             retryTasks.removeValue(forKey: items[idx].id)
             retryAttempts.removeValue(forKey: items[idx].id)
+            // Bersihkan state per-item lain agar tidak menumpuk di sesi panjang.
+            torrentPrepareTasks.removeValue(forKey: items[idx].id)?.cancel()
+            cfProbed.remove(items[idx].id)
+            if let gid = items[idx].engineId { rpcFailCount.removeValue(forKey: gid) }
             // Hentikan juga proses media yang masih hidup (sebelumnya bocor).
             mediaTasks[items[idx].id]?.cancel()
             mediaTasks.removeValue(forKey: items[idx].id)
@@ -1405,10 +1439,17 @@ final class QueueManager: ObservableObject {
         let subtitleLangs = item.mediaOptions?.subtitleLangs ?? settings.defaultSubtitleLangs
         let dir = (item.destinationPath as NSString).deletingLastPathComponent
         defer { mediaProcesses.removeValue(forKey: item.id) }
+        // URL yang sama bisa ada lebih dari sekali di antrean. Nama hasil media
+        // ditentukan yt-dlp dari judul, jadi dua proses akan menulis `.part` yang
+        // sama dan salah satunya gagal dengan "Unable to rename file". Beri
+        // pembeda nomor urut agar setiap item punya nama sendiri.
+        let sameURLCount = items.filter { $0.id != item.id && $0.urlString == item.urlString }.count
+        let outputSuffix = sameURLCount == 0 ? "" : " (\(sameURLCount + 1))"
         let file = try await MediaEngine.shared.download(
             urlString: item.urlString, options: opts, destinationDirectory: dir,
             subtitleLangs: subtitleLangs,
             includeVideoIDInFilename: settings.includeVideoIDInFilename,
+            outputSuffix: outputSuffix,
             limitRateKBps: slowMode ? 1 : (item.speedLimitKBps > 0
                 ? item.speedLimitKBps : (settings.globalSpeedLimitKBps > 0 ? settings.globalSpeedLimitKBps : nil)),
             headers: effectiveHeaders(for: item),
@@ -1492,14 +1533,30 @@ final class QueueManager: ObservableObject {
                     changed = true
                 }
             }
-            for item in items where (item.status == .downloading || item.status == .seeding)
-                                      && item.engineId != nil && item.kind != .video && item.kind != .audio {
+            let pollTargets = items.filter {
+                ($0.status == .downloading || $0.status == .seeding)
+                    && $0.engineId != nil && $0.kind != .video && $0.kind != .audio
+            }
+            // Satu RPC `system.multicall` untuk semua item aktif (bukan satu
+            // RPC per item tiap 0,5 dtk). Gagal → fallback per item.
+            var batchStatuses: [String: EngineStatus] = [:]
+            let activeGIDs = pollTargets.compactMap { $0.engineId }
+            if activeGIDs.count > 1 {
+                batchStatuses = (try? await aria2.statusBatch(engineIds: activeGIDs)) ?? [:]
+            }
+            for item in pollTargets {
                 do {
                     guard let gid = item.engineId else { continue }
-                    guard let st = try await aria2.status(engineId: gid) else {
-                        // Respons RPC bukan dictionary: perlakukan seperti error,
-                        // kalau tidak item macet selamanya dengan gid basi.
-                        throw EngineError.rpcFailed("Status aria2 kosong.")
+                    let st: EngineStatus
+                    if let batched = batchStatuses[gid] {
+                        st = batched
+                    } else {
+                        guard let single = try await aria2.status(engineId: gid) else {
+                            // Respons RPC bukan dictionary: perlakukan seperti error,
+                            // kalau tidak item macet selamanya dengan gid basi.
+                            throw EngineError.rpcFailed("Status aria2 kosong.")
+                        }
+                        st = single
                     }
                     self.rpcFailCount.removeValue(forKey: gid)
                         mainRun {
@@ -1843,13 +1900,47 @@ final class QueueManager: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
     }
 
-    /// Tulis state ke disk dengan koalesensi 2 detik. Polling 0,5 dtk
-    /// sebelumnya memicu encode + atomic write tiap tick.
+    /// Tanda tangan field struktural (tanpa progres byte/kecepatan). Progres
+    /// yang hanya berubah sedikit tidak perlu encode + tulis seluruh antrean
+    /// tiap 2 detik; cukup disimpan berkala.
+    private var lastPersistedSignature: Int = 0
+    private var lastSaveAt = Date.distantPast
+
+    private func persistedSignature() -> Int {
+        var h = Hasher()
+        for item in items {
+            h.combine(item.id)
+            h.combine(item.status)
+            h.combine(item.fileName)
+            h.combine(item.destinationPath)
+            h.combine(item.totalBytes)
+            h.combine(item.engineId)
+            h.combine(item.priority)
+            h.combine(item.startAt)
+            h.combine(item.speedLimitKBps)
+            h.combine(item.expectedChecksum)
+            h.combine(item.errorMessage)
+            h.combine(item.phaseDescription)
+            h.combine(item.completedAt)
+            h.combine(item.selectedTorrentFileIndexes)
+            h.combine(item.headers)
+        }
+        return h.finalize()
+    }
+
+    /// Tulis state ke disk dengan koalesensi 2 detik. Perubahan struktural
+    /// ditulis segera; progres saja ditulis paling sering tiap 15 detik.
     private func save() {
         saveWorkItem?.cancel()
+        let structural = persistedSignature() != lastPersistedSignature
+        if !structural, Date().timeIntervalSince(lastSaveAt) < 15 { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            Task { @MainActor in self.store.saveQueue(self.items) }
+            Task { @MainActor in
+                self.lastPersistedSignature = self.persistedSignature()
+                self.lastSaveAt = Date()
+                self.store.saveQueue(self.items)
+            }
         }
         saveWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
@@ -1859,6 +1950,8 @@ final class QueueManager: ObservableObject {
     private func saveNow() {
         saveWorkItem?.cancel()
         saveWorkItem = nil
+        lastPersistedSignature = persistedSignature()
+        lastSaveAt = Date()
         self.store.saveQueue(items)
     }
 

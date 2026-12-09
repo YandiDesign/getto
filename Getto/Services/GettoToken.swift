@@ -19,6 +19,13 @@ enum GettoToken {
     private static let issuedAtLock = NSLock()
     private static var _issuedAt: Date?
 
+    /// Cache token di memori. Tanpa ini setiap request HTTP lokal membaca file
+    /// + `flock` lagi (polling takeover tiap 500 ms). Cache dibuang saat file
+    /// berubah (mtime beda) atau saat token dirotasi.
+    private static let cacheLock = NSLock()
+    private static var cachedToken: String?
+    private static var cachedMTime: Date?
+
     /// Kapan token yang sedang dipakai dibuat (di proses ini). Bila token
     /// dibuat proses lain, metadata file dipakai sebagai perkiraan.
     static var issuedAt: Date? {
@@ -76,7 +83,29 @@ enum GettoToken {
     /// Pembaikan izin dan `flock` bersama dipakai agar pembacaan tidak
     /// bertabrakan dengan `rotate()` yang memakai `flock` eksklusif.
     static func read() -> String? {
-        withLockedFile(exclusive: false) { fd in readLocked(fd) }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: tokenURL.path)
+        let mtime = attrs?[.modificationDate] as? Date
+        cacheLock.lock()
+        if let token = cachedToken, let mtime, cachedMTime == mtime {
+            cacheLock.unlock()
+            return token
+        }
+        cacheLock.unlock()
+        let token = withLockedFile(exclusive: false) { fd in readLocked(fd) }
+        if let token {
+            cacheLock.lock()
+            cachedToken = token
+            cachedMTime = mtime
+            cacheLock.unlock()
+        }
+        return token
+    }
+
+    private static func invalidateCache() {
+        cacheLock.lock()
+        cachedToken = nil
+        cachedMTime = nil
+        cacheLock.unlock()
     }
 
     // MARK: - File lock lintas-proses
@@ -141,6 +170,7 @@ enum GettoToken {
             }
         }
         fchmod(fd, mode_t(0o600))
+        invalidateCache()
         recordIssuedAt()
     }
 
@@ -179,6 +209,7 @@ enum GettoToken {
         }
         try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tokenURL.path)
         try? fm.removeItem(at: tempURL)
+        invalidateCache()
         recordIssuedAt()
     }
 

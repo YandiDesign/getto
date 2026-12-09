@@ -9,87 +9,19 @@ struct GettoApp: App {
     @State private var showAdd = false
     /// Teks yang dilewatkan ke AddDownloadSheet dari quick-paste / ⌘V / menu bar.
     @State private var addInitialText = ""
-    @State private var detailVisible = true
     @State private var showFirstRun = false
     @State private var clearedInitialFocus = false
-    @State private var showShutdownConfirm = false
     @AppStorage("getto.appearance") private var appearance: String = "system"
 
     var body: some Scene {
         WindowGroup {
-            NavigationSplitView {
-                SidebarView(selection: $listVM.selection, queue: queue)
-                    .navigationSplitViewColumnWidth(min: 200, ideal: 228, max: 270)
-            } content: {
-                ZStack {
-                    AppBackground()
-                    DownloadListView(queue: queue, vm: listVM, selectedId: $listVM.selectedId, detailVisible: $detailVisible)
-                }
-                .navigationSplitViewColumnWidth(min: 300, ideal: 360)
-            } detail: {
-                ZStack {
-                    if detailVisible { AppBackground() }
-                    if detailVisible {
-                        DetailPanel(item: queue.items.first(where: { $0.id == listVM.selectedId })
-                                        ?? queue.history.first(where: { $0.id == listVM.selectedId }),
-                                    queue: queue, showAdd: $showAdd)
-                            .navigationSplitViewColumnWidth(min: 280, ideal: 340, max: 420)
-                    }
-                }
-            }
-            // Toolbar asli: tetap tersedia walau panel detail disembunyikan.
-            .toolbar {
-                ToolbarItemGroup(placement: .primaryAction) {
-                    Button {
-                        NotificationCenter.default.post(name: .gettoOpenAddSheet, object: nil)
-                    } label: {
-                        Label(NSLocalizedString("menu.add", value: "Tambah Unduhan…", comment: ""), systemImage: "plus")
-                    }
-                    .help(NSLocalizedString("menu.add", value: "Tambah Unduhan…", comment: ""))
-                    .accessibilityLabel(NSLocalizedString("menu.add", value: "Tambah Unduhan…", comment: ""))
-
-                    Button { pasteLinkHotkey() } label: {
-                        Label(NSLocalizedString("quickpaste", value: "Tempel link dari clipboard", comment: ""), systemImage: "link")
-                    }
-                    .help(NSLocalizedString("quickpaste", value: "Tempel link dari clipboard", comment: ""))
-
-                    Menu {
-                        Button(NSLocalizedString("menu.pauseAll", value: "Jeda Semua", comment: "")) { queue.pauseAll() }
-                        Button(NSLocalizedString("menu.resumeAll", value: "Lanjutkan Semua", comment: "")) { queue.resumeAll() }
-                        Divider()
-                        Button(NSLocalizedString("menu.clearDone", value: "Hapus yang Selesai", comment: "")) { queue.clearCompleted() }
-                        Toggle(NSLocalizedString("slowmode", value: "Mode lambat (1 KB/s)", comment: ""), isOn: $queue.slowMode)
-                        Toggle(NSLocalizedString("shutdown.toggle", value: "Matikan otomatis saat selesai", comment: ""), isOn: Binding(
-                            get: { queue.settings.shutdownWhenDone },
-                            set: { on in
-                                if on { showShutdownConfirm = true }
-                                else { queue.settings.shutdownWhenDone = false }
-                            }))
-                    } label: {
-                        Label(NSLocalizedString("toolbar.more", value: "Aksi unduhan", comment: ""), systemImage: "ellipsis.circle")
-                    }
-                    .menuStyle(.borderlessButton)
-
-                    Button { cycleAppearance() } label: {
-                        Label(NSLocalizedString("appearance.title", value: "Tampilan", comment: ""), systemImage: appearanceIcon)
-                    }
-                    .help(NSLocalizedString("appearance.title", value: "Tampilan", comment: ""))
-
-                    Button {
-                        NotificationCenter.default.post(name: .gettoOpenSettings, object: nil)
-                    } label: {
-                        Label(NSLocalizedString("settings.title", value: "Pengaturan", comment: ""), systemImage: "gear")
-                    }
-                    .help(NSLocalizedString("settings.title", value: "Pengaturan", comment: ""))
-                }
-            }
+            MainWindowView(queue: queue, vm: listVM)
             .sheet(isPresented: $showAdd) {
                 AddDownloadSheet(queue: queue, initialText: addInitialText)
             }
             .onOpenURL { URLRouter.handle($0) }
             .onDrop(of: [.fileURL, .plainText, .url], isTargeted: nil) { providers in
                 handleDrop(providers: providers)
-                return true
             }
             .onReceive(NotificationCenter.default.publisher(for: .gettoOpenAddSheet)) { note in
                 // object = teks clipboard (bila ada); tetap buka sheet agar
@@ -124,14 +56,6 @@ struct GettoApp: App {
                 // menimpa ID ekstensi yang sudah dipasang user).
                 NativeHostInstaller.repairIfNeeded()
             }
-            .alert(NSLocalizedString("shutdown.confirm.title", value: "Matikan komputer setelah selesai?", comment: ""), isPresented: $showShutdownConfirm) {
-                Button(NSLocalizedString("common.cancel", value: "Batal", comment: ""), role: .cancel) {}
-                Button(NSLocalizedString("shutdown.confirm.arm", value: "Aktifkan", comment: "")) {
-                    queue.settings.shutdownWhenDone = true
-                }
-            } message: {
-                Text(NSLocalizedString("shutdown.confirm.message", value: "Komputer akan dimatikan 60 detik setelah semua unduhan selesai. Tambahkan unduhan baru untuk membatalkan.", comment: ""))
-            }
             .alert(NSLocalizedString("firstrun.title", value: "Tanggung jawab unduhan", comment: ""), isPresented: $showFirstRun) {
                 Button(NSLocalizedString("firstrun.ok", value: "Mengerti", comment: ""), role: .cancel) {
                     queue.settings.showFirstRunNotice = false
@@ -144,7 +68,7 @@ struct GettoApp: App {
         .windowStyle(.hiddenTitleBar)
         // Ukuran awal yang cukup untuk tiga kolom + pratinjau; pengguna tetap
         // bisa mengubahnya (state restoration menyimpan ukuran terakhir).
-        .defaultSize(width: 1180, height: 760)
+        .defaultSize(width: 1220, height: 780)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button(NSLocalizedString("menu.add", value: "Tambah Unduhan…", comment: "")) { showAdd = true }
@@ -173,8 +97,6 @@ struct GettoApp: App {
                     .keyboardShortcut("l", modifiers: [.command, .option])
                 Divider()
                 Button(NSLocalizedString("menu.clearDone", value: "Hapus yang Selesai", comment: "")) { queue.clearCompleted() }
-                Toggle(NSLocalizedString("menu.showDetail", value: "Tampilkan Panel Detail", comment: ""), isOn: $detailVisible)
-                    .keyboardShortcut("d", modifiers: [.command, .shift])
             }
             CommandGroup(after: .help) {
                 Button(NSLocalizedString("settings.showLog", value: "Tampilkan Log", comment: "")) { Logger.revealLog() }
@@ -200,22 +122,6 @@ struct GettoApp: App {
         showAdd = true
     }
 
-    private var appearanceIcon: String {
-        switch appearance {
-        case "light": return "sun.max.fill"
-        case "dark": return "moon.fill"
-        default: return "circle.lefthalf.filled"
-        }
-    }
-
-    private func cycleAppearance() {
-        switch appearance {
-        case "system": appearance = "light"
-        case "light": appearance = "dark"
-        default: appearance = "system"
-        }
-    }
-
     /// Pembuka Settings yang reliabel di macOS 13: selector scene Settings
     /// dengan fallback selector lama bila tidak di-handle.
     private func openSettingsWindow() {
@@ -236,20 +142,114 @@ struct GettoApp: App {
 
     // MARK: - Drag & drop — semua lewat URLRouter (satu jalur parsing)
 
-    private func handleDrop(providers: [NSItemProvider]) {
+    /// Kembalikan true hanya bila ada provider yang benar-benar ditangani,
+    /// supaya drop yang tidak cocok tidak terlihat "diterima" tanpa hasil.
+    private func handleDrop(providers: [NSItemProvider]) -> Bool {
+        var handled = false
         for p in providers {
             if p.hasItemConformingToTypeIdentifier("public.file-url") ||
                 p.hasItemConformingToTypeIdentifier("public.url") {
+                handled = true
                 _ = p.loadObject(ofClass: URL.self) { url, _ in
                     guard let url = url else { return }
                     URLRouter.handle(url)
                 }
             } else if p.hasItemConformingToTypeIdentifier("public.plain-text") {
+                handled = true
                 _ = p.loadObject(ofClass: String.self) { str, _ in
                     guard let str = str else { return }
                     URLRouter.handle(text: str)
                 }
             }
         }
+        return handled
+    }
+}
+
+// MARK: - Layout adaptif jendela utama
+
+/// Ukuran kolom dihitung dari lebar jendela dan skala UI pengguna, bukan
+/// dipaksakan oleh NavigationSplitView (yang dulu membuat panel detail
+/// melebar di layar besar dan menyusut jadi 74 px di layar kecil).
+///
+/// Tiga kolom SELALU tampil. Di jendela sempit sidebar berubah menjadi rail
+/// ikon, sehingga panel kanan (Siap untuk diunduh / Tempel Link) tidak pernah
+/// hilang dan kolom daftar tetap punya lebar baca yang layak.
+private struct WindowMetrics {
+    let width: CGFloat
+    let height: CGFloat
+    let railWidth: CGFloat
+    let detailWidth: CGFloat
+    let compactRail: Bool
+
+    init(size: CGSize) {
+        width = size.width
+        height = size.height
+
+        let raw = UserDefaults.standard.object(forKey: "getto.uiScale") as? Double ?? 1.0
+        let scale = CGFloat(min(2.0, max(0.75, raw)))
+
+        // Di bawah ambang ini label sidebar dikorbankan lebih dulu: ikon tetap
+        // lengkap, sedangkan daftar dan panel kanan memakai ruangnya.
+        compactRail = width < 1040
+        railWidth = compactRail ? 74 : min(250, 208 + (scale - 1) * 42)
+
+        // Panel kanan tumbuh bersama jendela, tetapi tidak pernah memeras
+        // daftar di bawah lebar baca minimum.
+        let preferred = min(440, max(264, width * 0.30 + (scale - 1) * 26))
+        let listFloor: CGFloat = compactRail ? 430 : 520
+        let available = width - railWidth - 2 - listFloor
+        detailWidth = max(248, min(preferred, max(248, available)))
+    }
+}
+
+/// Kerangka jendela: tiga kolom permanen. Sidebar menyusut menjadi rail ikon
+/// pada lebar sempit, daftar fleksibel dengan lebar baca maksimum, dan panel
+/// kanan selalu ada sebagai tempat aksi serta utilitas (tema, pengaturan).
+private struct MainWindowView: View {
+    @ObservedObject var queue: QueueManager
+    @ObservedObject var vm: DownloadListViewModel
+
+    private var selectedItem: DownloadItem? {
+        queue.items.first(where: { $0.id == vm.selectedId })
+            ?? queue.history.first(where: { $0.id == vm.selectedId })
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let metrics = WindowMetrics(size: geo.size)
+            HStack(spacing: 0) {
+                SidebarView(selection: $vm.selection,
+                            queue: queue,
+                            compact: metrics.compactRail)
+                    .frame(width: metrics.railWidth)
+
+                columnDivider
+
+                DownloadListView(queue: queue,
+                                 vm: vm,
+                                 selectedId: $vm.selectedId)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                columnDivider
+
+                DetailPanel(item: selectedItem,
+                            queue: queue,
+                            compact: metrics.detailWidth < 300)
+                    .frame(width: metrics.detailWidth)
+            }
+            .background(AppBackground())
+            // Tombol bawaan (mis. tombol di sheet/popover yang belum memakai
+            // noFocusRing) ikut gaya datar Getto, tanpa chrome sistem.
+            .buttonStyle(FlatButtonStyle())
+        }
+        .frame(minWidth: 800, minHeight: 520)
+    }
+
+    private var columnDivider: some View {
+        Rectangle()
+            .fill(Color.primary.opacity(0.08))
+            .frame(width: 1)
+            .ignoresSafeArea()
     }
 }

@@ -103,11 +103,16 @@ enum Logger {
         var lines = buffer
         lock.unlock()
 
-        var text = lines.isEmpty ? "" : lines.joined(separator: "\n") + "\n"
-        while text.utf8.count > maxLogBytes, !lines.isEmpty {
-            lines.removeFirst()
-            text = lines.joined(separator: "\n") + "\n"
+        // Potong dari depan sampai ukuran muat, lalu gabung SEKALI. Versi lama
+        // menggabung ulang seluruh buffer tiap baris yang dibuang (O(n²)).
+        var bytes = lines.reduce(0) { $0 + $1.utf8.count + 1 }
+        var drop = 0
+        while bytes > maxLogBytes, drop < lines.count {
+            bytes -= lines[drop].utf8.count + 1
+            drop += 1
         }
+        if drop > 0 { lines.removeFirst(drop) }
+        let text = lines.isEmpty ? "" : lines.joined(separator: "\n") + "\n"
 
         let fm = FileManager.default
         let dir = logFileURL.deletingLastPathComponent()

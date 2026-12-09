@@ -139,6 +139,11 @@ jobs:
         with:
           node-version: '20'
 
+      - name: Cek bundle Firefox sinkron
+        run: |
+          node scripts/build-firefox-extension.mjs
+          git diff --exit-code chrome-extension/background-firefox.js
+
       - name: Unit test ekstensi (Node + coverage)
         run: node --test --experimental-test-coverage chrome-extension/tests/
 

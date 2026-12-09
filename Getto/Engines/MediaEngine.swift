@@ -136,6 +136,7 @@ final class MediaEngine {
         destinationDirectory: String,
         subtitleLangs: [String] = [],
         includeVideoIDInFilename: Bool = false,
+        outputSuffix: String = "",
         limitRateKBps: Int? = nil,
         headers: [String: String] = [:],
         cookiesFromBrowser: String = "",
@@ -169,14 +170,21 @@ final class MediaEngine {
             args += ["--limit-rate", "\(limit)K"]
         }
         // Nama file: judul saja. "[id]" opsional agar nama tetap bersih.
-        let nameTemplate = includeVideoIDInFilename ? "%(title)s [%(id)s].%(ext)s" : "%(title)s.%(ext)s"
+        // `outputSuffix` dipakai saat URL yang sama diunduh lebih dari sekali:
+        // tanpa pembeda, dua proses yt-dlp menulis `.part` yang sama dan merge
+        // gagal ("Unable to rename file").
+        let baseTemplate = includeVideoIDInFilename ? "%(title)s [%(id)s]" : "%(title)s"
+        let nameTemplate = "\(baseTemplate)\(outputSuffix).%(ext)s"
         args += ["--output", (destinationDirectory as NSString).appendingPathComponent(nameTemplate)]
         // Path final hasil unduhan ini (bukan "file terbaru di folder").
         // PENTING: `--print` tanpa prefix WHEN=d_video membuat yt-dlp
         // menganggap ini "print only" dan MASUK MODE SIMULASI — tidak ada
         // unduhan sama sekali, hanya mencetak "NA". Prefix `after_move:`
         // wajib agar print terjadi setelah proses selesai DAN simulasi mati.
-        args += ["--print", "after_move:GETTO_FINAL_PATH=%(after_move:filepath)s"]
+        // WHEN=after_move mencetak path SETELAH merge/rename selesai. Field di
+        // dalam template harus `%(filepath)s`; menulis `%(after_move:filepath)s`
+        // membuat yt-dlp mencetak "NA" sehingga nama hasil tidak pernah akurat.
+        args += ["--print", "after_move:GETTO_FINAL_PATH=%(filepath)s"]
         args += ["--no-simulate"]
         // URL selalu terakhir, setelah `--`, dan sudah tervalidasi.
         args += ["--", safeURL]

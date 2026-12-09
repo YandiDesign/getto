@@ -76,26 +76,35 @@ func iconForFile(_ name: String) -> String {
     }
 }
 
-// MARK: - Latar polos jendela (flat solid, terang/gelap adaptif)
+// MARK: - Latar jendela (gradien vertikal halus, terang/gelap adaptif)
 
+/// Gradien vertikal tipis, bukan warna datar. Tiap kolom memakai gradien yang
+/// sama dan tingginya sama, jadi tidak ada "sambungan" antar kolom.
 struct AppBackground: View {
     @Environment(\.colorScheme) var scheme
 
     var body: some View {
-        (scheme == .dark
-            ? Color(red: 0.11, green: 0.14, blue: 0.25)
-            : Color(red: 0.90, green: 0.92, blue: 0.95))
-            .ignoresSafeArea()
+        LinearGradient(
+            colors: scheme == .dark
+                ? [Color(red: 0.052, green: 0.070, blue: 0.125),
+                   Color(red: 0.078, green: 0.105, blue: 0.180)]
+                : [Color(red: 0.945, green: 0.952, blue: 0.970),
+                   Color(red: 0.878, green: 0.898, blue: 0.935)],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        .ignoresSafeArea()
     }
 }
 
 // MARK: - Kartu kaca
 
 struct GlassCard: ViewModifier {
-    var radius: CGFloat = 18
+    var radius: CGFloat = 16
     var tint: Color? = nil
     /// Outline hanya untuk kartu yang dipilih/aktif; kartu biasa tanpa outline.
     var showStroke: Bool = true
+    @Environment(\.colorScheme) private var scheme
 
     func body(content: Content) -> some View {
         // Bayangan diterapkan HANYA pada latar, bukan pada `content`.
@@ -105,15 +114,20 @@ struct GlassCard: ViewModifier {
             .background(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .fill(.ultraThinMaterial)
-                    .shadow(color: .black.opacity(0.12), radius: 12, y: 6)
+                    .shadow(color: .black.opacity(scheme == .dark ? 0.18 : 0.08), radius: 12, y: 5)
             )
             .background(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill((tint ?? .white).opacity(tint == nil ? 0.10 : 0.20))
+                    .fill((tint ?? .white).opacity(tint == nil ? 0.05 : 0.12))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(Color.white.opacity(showStroke ? 0.28 : 0.0), lineWidth: 1)
+                    .strokeBorder(
+                        tint == nil
+                            ? Color.primary.opacity(scheme == .dark ? 0.09 : 0.07)
+                            : Color.white.opacity(showStroke ? 0.14 : 0),
+                        lineWidth: 1
+                    )
             )
     }
 }
@@ -121,6 +135,49 @@ struct GlassCard: ViewModifier {
 extension View {
     func glassCard(radius: CGFloat = 18, tint: Color? = nil, showStroke: Bool = true) -> some View {
         modifier(GlassCard(radius: radius, tint: tint, showStroke: showStroke))
+    }
+}
+
+// MARK: - Tombol ikon utilitas panel kanan
+
+/// Tombol ikon ringkas untuk strip utilitas di panel kanan (tema, pengaturan,
+/// aksi). Latar hanya muncul saat hover supaya strip tetap tenang.
+struct UtilityIconButton: View {
+    let systemImage: String
+    let help: String
+    var active: Bool = false
+    let action: () -> Void
+
+    @State private var hovering = false
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(active ? .white : .primary.opacity(0.78))
+                .frame(width: 30, height: 30)
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(fill)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .noFocusRing()
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
+        .help(help)
+        .accessibilityLabel(help)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    /// Tile tipis selalu tampil: lima ikon terbaca sebagai satu baris tombol
+    /// berukuran sama, bukan glyph lepas dengan berat optik berbeda.
+    private var fill: Color {
+        if active { return Color.accentColor }
+        if hovering { return Color.primary.opacity(scheme == .dark ? 0.16 : 0.10) }
+        return Color.primary.opacity(scheme == .dark ? 0.06 : 0.045)
     }
 }
 
@@ -373,32 +430,25 @@ extension View {
     }
 }
 
-// MARK: - Focus ring tombol kustom (nyata, bukan no-op)
+// MARK: - Gaya tombol Getto: tanpa focus ring, tetap ada feedback tekan
 
-/// `ButtonStyleConfiguration.isFocused` tidak tersedia di SDK macOS 13,
-/// jadi status fokus dibaca dari `@Environment(\.isFocused)` di dalam style.
-/// Tombol TETAP bisa difokuskan (tidak memakai `focusable(false)`), tetapi
-/// kini mendapat ring aksen yang terlihat jelas saat navigasi Tab / Full
-/// Keyboard Access.
-struct FocusRingButtonStyle: ButtonStyle {
-    @Environment(\.isFocused) private var isFocused
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
+/// Diminta produk: tombol tidak boleh menampilkan focus ring. Di macOS 13
+/// ring sistem tidak bisa dimatikan lewat `ButtonStyle` saja, jadi selain
+/// memakai style datar kita juga melepas fokus keyboard dari tombol.
+/// Efeknya tombol tetap bisa diklik/diakses lewat VoiceOver, tetapi tidak
+/// masuk rantai Tab dan tidak pernah menggambar ring.
+struct FlatButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Color.accentColor.opacity(0.95), lineWidth: 2)
-                    .opacity(isFocused ? 1 : 0)
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isFocused)
-            )
+            .opacity(configuration.isPressed ? 0.62 : 1)
+            .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
     }
 }
 
 extension View {
-    /// Nama lama dipertahankan agar semua pemanggil tetap bekerja; kini
-    /// menggambar focus ring asli alih-alih menjadi no-op.
+    /// Nama lama dipertahankan agar semua pemanggil tetap bekerja.
     func noFocusRing() -> some View {
-        buttonStyle(FocusRingButtonStyle())
+        buttonStyle(FlatButtonStyle())
+            .focusable(false)
     }
 }

@@ -116,6 +116,22 @@ final class GettoCoreTests: XCTestCase {
         XCTAssertFalse(ClipboardService.isVideoURL("https://example.com/?to=youtube.com"))
     }
 
+    func testVideoHostCoversMoreSites() {
+        // Situs yt-dlp populer yang dulu jatuh ke unduhan HTTP biasa.
+        XCTAssertTrue(ClipboardService.isVideoURL("https://www.twitch.tv/videos/1"))
+        XCTAssertTrue(ClipboardService.isVideoURL("https://soundcloud.com/a/b"))
+        XCTAssertTrue(ClipboardService.isVideoURL("https://www.dailymotion.com/video/x1"))
+        XCTAssertTrue(ClipboardService.isVideoURL("https://www.bilibili.com/video/BV1"))
+        XCTAssertFalse(ClipboardService.isVideoURL("https://example.com/file.zip"))
+    }
+
+    func testLooksLikeMediaPageHeuristic() {
+        XCTAssertTrue(ClipboardService.looksLikeMediaPage("https://example.com/watch/123"))
+        XCTAssertTrue(ClipboardService.looksLikeMediaPage("https://example.com/v/abc"))
+        XCTAssertFalse(ClipboardService.looksLikeMediaPage("https://example.com/file.zip"))
+        XCTAssertFalse(ClipboardService.looksLikeMediaPage("https://example.com/a.mp4"))
+    }
+
     func testExtractURLsFromMixedWhitespace() {
         let text = "https://a.test/f.mp4\nhttps://b.test/g.zip  magnet:?xt=urn:btih:abc"
         let urls = ClipboardService.extractURLs(from: text)

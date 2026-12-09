@@ -11,6 +11,9 @@ struct AddDownloadSheet: View {
     @State private var username = ""
     @State private var password = ""
     @State private var isVideoLink = false
+    /// Paksa mode video/audio untuk situs yang belum ada di daftar host.
+    /// Tanpa ini, link dari situs yt-dlp lain diunduh sebagai halaman HTML.
+    @State private var forceMedia = false
     @State private var preview: MediaInfo?
     @State private var previewURL: String?
     @State private var previewError: String?
@@ -73,6 +76,17 @@ struct AddDownloadSheet: View {
             .accessibilityLabel(NSLocalizedString("add.linkLabel", value: "Kolom link", comment: ""))
             .onChange(of: linkText) { _ in detectVideo() }
 
+            // Situs tak terdaftar: tawarkan mode media manual. Ini menutup
+            // celah "link video diunduh sebagai HTML" untuk ribuan situs yt-dlp.
+            if !isVideoLink, !linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               ClipboardService.looksLikeMediaPage(firstLineOfInput) {
+                Toggle(NSLocalizedString("add.forceMedia",
+                       value: "Anggap sebagai video/audio (coba yt-dlp)", comment: ""),
+                       isOn: $forceMedia)
+                    .font(.callout)
+                    .onChange(of: forceMedia) { _ in detectVideo() }
+            }
+
             if loadingPreview {
                 ProgressView(NSLocalizedString("add.loadingPreview", value: "Memuat pratinjau…", comment: ""))
                     .font(.callout)
@@ -87,7 +101,7 @@ struct AddDownloadSheet: View {
 
             // Pilihan kualitas/format — tampil selama link adalah video,
             // walau pratinjau gagal (opsi tidak bergantung pada pratinjau).
-            if isVideoLink {
+            if isVideoLink || forceMedia {
                 VStack(spacing: 8) {
                     optionRow(NSLocalizedString("add.quality", value: "Kualitas", comment: "")) {
                         Picker("", selection: $mediaOptions.quality) {
@@ -251,12 +265,20 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
         }
     }
 
+    /// Baris pertama input, dipakai untuk deteksi media dan pratinjau.
+    private var firstLineOfInput: String {
+        linkText.components(separatedBy: .newlines).first?
+            .trimmingCharacters(in: .whitespaces) ?? ""
+    }
+
     private func detectVideo() {
         // Batalkan request lama: tiap ketikan memicu detectVideo, tanpa cancel
         // request usang menumpuk, me-rate-limit YouTube, dan bisa menimpa hasil baru.
         previewTask?.cancel()
-        let first = linkText.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespaces) ?? ""
+        let first = firstLineOfInput
         isVideoLink = ClipboardService.isVideoURL(first)
+        // Mode paksa: perlakukan sebagai media walau host tidak terdaftar.
+        let treatAsMedia = isVideoLink || forceMedia
         // Link baru: jangan biarkan judul/gambar pratinjau lama tampil
         // sementara yt-dlp memuat yang baru (bug pratinjau basi).
         if previewURL != first {
@@ -264,7 +286,7 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
             playlistURL = nil
             playlistError = nil
         }
-        guard isVideoLink, !first.isEmpty else {
+        guard treatAsMedia, !first.isEmpty else {
             preview = nil; previewURL = nil; previewError = nil; loadingPreview = false
             return
         }
@@ -391,7 +413,7 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
         let fresh = created.filter { !existingIDs.contains($0.id) }
         if !checksumText.isEmpty { queue.setChecksum(fresh, raw: checksumText) }
         // Opsi ini hanya untuk unduhan kali ini — default global tidak diubah.
-        if isVideoLink {
+        if isVideoLink || forceMedia {
             queue.applyMediaOptions(ids: fresh.map { $0.id }, options: perItemOptions)
         }
         if scheduleEnabled {
@@ -404,8 +426,11 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
         // bila pratinjau masih cocok dengan baris pertama dan itemnya baru.
         let firstLine = linkText.components(separatedBy: .newlines).first?
             .trimmingCharacters(in: .whitespaces) ?? ""
+        // Cocokkan lewat URL, bukan "item pertama": items diinsert di depan,
+        // jadi menempel beberapa link sekaligus bisa memberi judul pratinjau ke
+        // item yang salah (berkas tersimpan dengan nama video lain).
         if let info = preview, previewURL == firstLine,
-           let match = fresh.first(where: { $0.status == .queued }) {
+           let match = fresh.first(where: { $0.status == .queued && $0.urlString == firstLine }) {
             let ext = perItemOptions.audioOnly ? perItemOptions.audioFormat.rawValue : perItemOptions.container.rawValue
             queue.applyMediaTitle(id: match.id, title: info.title, ext: ext,
                                   videoID: info.videoId, quality: perItemOptions.quality.rawValue)

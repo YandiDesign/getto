@@ -89,19 +89,31 @@ final class DownloadListViewModel: ObservableObject {
     /// Hasil filter yang di-cache. Dihitung ulang hanya bila sumber atau
     /// salah satu input filter berubah (lihat `refreshDisplayItems`).
     @Published private(set) var displayItems: [DownloadItem] = []
-    private var cachedSignature: String = ""
+    private var cachedSignature: Int = 0
 
     /// Tanda tangan murah yang mencakup nilai yang dipakai filter/sort/row.
-    /// Tanpa ini, cache hanya membandingkan id sehingga progres bisa basi.
-    private func signature(_ items: [DownloadItem]) -> String {
-        items.map { item in
-            "\(item.id.uuidString)|\(item.status.rawValue)|\(item.downloadedBytes)|\(item.speedBytesPerSec)|\(item.etaSeconds)|\(item.priority)"
-        }.joined(separator: ";")
+    /// Memakai `Hasher` (bukan string gabungan) agar tidak mengalokasikan
+    /// string sepanjang seluruh daftar pada tiap render.
+    private func signature(_ items: [DownloadItem]) -> Int {
+        var h = Hasher()
+        for item in items {
+            h.combine(item.id)
+            h.combine(item.status)
+            h.combine(item.downloadedBytes)
+            h.combine(item.speedBytesPerSec)
+            h.combine(item.etaSeconds)
+            h.combine(item.priority)
+            h.combine(item.fileName)
+            h.combine(item.totalBytes)
+            h.combine(item.createdAt)
+        }
+        return h.finalize()
     }
 
     func refreshDisplayItems(_ source: [DownloadItem]) {
-        cachedSignature = signature(source)
+        let sig = signature(source)
         let next = filteredAdvanced(source)
+        cachedSignature = sig
         guard next != displayItems else { return }
         displayItems = next
     }

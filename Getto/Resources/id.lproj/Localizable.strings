@@ -251,6 +251,8 @@
 /* Sprint 3 — riwayat, prioritas, penjadwalan, template nama */
 "sidebar.history" = "Riwayat";
 "settings.clearHistory" = "Hapus riwayat unduhan";
+"settings.historyLabel" = "Riwayat unduhan";
+"settings.queueLabel" = "Antrean";
 "sort.priority" = "Prioritas";
 "detail.priority" = "Prioritas";
 "priority.high" = "Tinggi";
@@ -374,3 +376,35 @@
 "settings.uiScale" = "Skala antarmuka";
 "settings.uiScaleNote" = "Mengubah ukuran teks dan kontrol. Teks dirender ulang oleh Core Text (tetap tajam), bukan di-zoom.";
 "settings.uiScaleValue" = "Skala antarmuka: %.0f%%";
+
+/* Redesain Pengaturan */
+"settings.page.general" = "Folder simpan, tampilan, dan notifikasi";
+"settings.page.downloads" = "Paralelisme, percobaan ulang, dan batas kecepatan";
+"settings.page.video" = "Kualitas, format, dan subtitle default";
+"settings.page.torrent" = "Port, batas kecepatan, dan seeding";
+"settings.page.network" = "Autentikasi HTTP dan proxy";
+"settings.page.browser" = "Sambungkan ekstensi Chrome dan Firefox";
+"settings.page.advanced" = "Diagnostik, penamaan, dan pemeliharaan";
+"settings.section.location" = "Lokasi & aplikasi";
+"settings.section.appearance" = "Tampilan";
+"settings.section.notifications" = "Notifikasi & tindakan";
+"settings.section.parallel" = "Paralelisme";
+"settings.section.retries" = "Percobaan ulang";
+"settings.section.speed" = "Kecepatan";
+"settings.section.duplicates" = "Nama berkas bentrok";
+"settings.section.quality" = "Kualitas & format";
+"settings.section.naming" = "Nama berkas";
+"settings.section.cookies" = "Cookie & subtitle";
+"settings.section.engine" = "Mesin yt-dlp";
+"settings.section.connection" = "Koneksi";
+"settings.section.seeding" = "Seeding & integrasi sistem";
+"settings.section.auth" = "Autentikasi";
+"settings.section.proxy" = "Proxy";
+"settings.section.status" = "Status integrasi";
+"settings.section.install" = "ID ekstensi & pemasangan";
+"settings.section.diagnostics" = "Diagnostik";
+"settings.section.maintenance" = "Pemeliharaan";
+"settings.retriesNote" = "Retry unduhan mengulang satu berkas; retry mesin menyalakan ulang aria2 setelah gagal total.";
+"add.forceMedia" = "Anggap sebagai video/audio (coba yt-dlp)";
+"menubar.folder" = "Buka Folder Unduhan";
+

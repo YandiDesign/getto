@@ -251,6 +251,8 @@
 /* Sprint 3 — history, priority, scheduler, naming */
 "sidebar.history" = "History";
 "settings.clearHistory" = "Clear download history";
+"settings.historyLabel" = "Download history";
+"settings.queueLabel" = "Queue";
 "sort.priority" = "Priority";
 "detail.priority" = "Priority";
 "priority.high" = "High";
@@ -374,3 +376,34 @@
 "settings.uiScale" = "Interface scale";
 "settings.uiScaleNote" = "Resizes text and controls. Text is re-rendered by Core Text (stays crisp), not zoomed.";
 "settings.uiScaleValue" = "Interface scale: %.0f%%";
+
+/* Settings redesign */
+"settings.page.general" = "Download folder, appearance and notifications";
+"settings.page.downloads" = "Parallelism, retries and speed limits";
+"settings.page.video" = "Default quality, format and subtitles";
+"settings.page.torrent" = "Port, speed limits and seeding";
+"settings.page.network" = "HTTP authentication and proxy";
+"settings.page.browser" = "Connect the Chrome and Firefox extensions";
+"settings.page.advanced" = "Diagnostics, naming and maintenance";
+"settings.section.location" = "Location & app";
+"settings.section.appearance" = "Appearance";
+"settings.section.notifications" = "Notifications & actions";
+"settings.section.parallel" = "Parallelism";
+"settings.section.retries" = "Retries";
+"settings.section.speed" = "Speed";
+"settings.section.duplicates" = "Filename conflicts";
+"settings.section.quality" = "Quality & format";
+"settings.section.naming" = "Filename";
+"settings.section.cookies" = "Cookies & subtitles";
+"settings.section.engine" = "yt-dlp engine";
+"settings.section.connection" = "Connection";
+"settings.section.seeding" = "Seeding & system integration";
+"settings.section.auth" = "Authentication";
+"settings.section.proxy" = "Proxy";
+"settings.section.status" = "Integration status";
+"settings.section.install" = "Extension ID & install";
+"settings.section.diagnostics" = "Diagnostics";
+"settings.section.maintenance" = "Maintenance";
+"settings.retriesNote" = "Download retry repeats one file; engine retry restarts aria2 after it fails completely.";
+"add.forceMedia" = "Treat as video/audio (try yt-dlp)";
+"menubar.folder" = "Open Downloads Folder";

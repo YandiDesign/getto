@@ -36,9 +36,6 @@
       "description": "Kirim halaman ini ke Getto"
     }
   },
-  "browser_specific_settings": {
-    "gecko": { "id": "getto@getto.app", "strict_min_version": "115.0" }
-  },
   "content_scripts": [
     {
       "matches": [
