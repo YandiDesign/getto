@@ -1903,11 +1903,17 @@ final class QueueManager: ObservableObject {
         return p
     }()
 
+    /// Nilai bar Dock terakhir yang digambar. `display()` memaksa Dock
+    /// menggambar ulang; memanggilnya tiap tick membebani main thread dan
+    /// ikut memperlambat interaksi window.
+    private var lastDockFraction: Double = -1
+
     private func updateDockBadge() {
         let active = items.filter { $0.status == .downloading }
         NSApp.dockTile.badgeLabel = active.isEmpty ? nil : "\(active.count)"
         guard !active.isEmpty else {
             if NSApp.dockTile.contentView != nil { NSApp.dockTile.contentView = nil }
+            lastDockFraction = -1
             return
         }
         // Rata-rata berbobot ukuran: unduhan besar tidak "kalah" oleh banyak
@@ -1922,10 +1928,12 @@ final class QueueManager: ObservableObject {
             total += expected
         }
         let bar = dockProgressIndicator
-        bar.doubleValue = total > 0 ? weighted / total : 0
-        if NSApp.dockTile.contentView !== bar {
-            NSApp.dockTile.contentView = bar
-        }
+        let fraction = total > 0 ? weighted / total : 0
+        let needsAttach = NSApp.dockTile.contentView !== bar
+        guard needsAttach || abs(fraction - lastDockFraction) > 0.005 else { return }
+        lastDockFraction = fraction
+        bar.doubleValue = fraction
+        if needsAttach { NSApp.dockTile.contentView = bar }
         NSApp.dockTile.display()
     }
 

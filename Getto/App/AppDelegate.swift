@@ -11,6 +11,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             forEventClass: AEEventClass(kInternetEventClass),
             andEventID: AEEventID(kAEGetURL)
         )
+        // Hangatkan jalur pindah jendela. macOS menyiapkan layer/bayangan
+        // window saat perpindahan pertama; tanpa ini drag jendela pertama
+        // terasa berat walau tidak ada kerja di kode kita.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            AppDelegate.prewarmWindowMove()
+        }
         // Space → Quick Look; Escape → tutup detail (via KeyHandler).
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let vm = DownloadListViewModel.shared
@@ -60,6 +66,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return event
             }
         }
+    }
+
+    /// Geser jendela 1 px lalu kembalikan. Cukup untuk memicu perhitungan
+    /// layer/bayangan window sebelum pengguna men-drag pertamakali.
+    private static func prewarmWindowMove() {
+        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }),
+              !window.isMiniaturized else { return }
+        let origin = window.frame.origin
+        window.setFrameOrigin(NSPoint(x: origin.x + 1, y: origin.y + 1))
+        window.setFrameOrigin(origin)
+        Logger.log("prewarm window move")
     }
 
     @objc private func handleURLEvent(_ event: NSAppleEventDescriptor, withReply reply: NSAppleEventDescriptor) {
