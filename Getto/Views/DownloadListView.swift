@@ -48,6 +48,9 @@ struct DownloadListView: View {
     /// Saat drag aktif, daftar memakai snapshot beku sampai tombol mouse lepas.
     @State private var frozenModels: [DownloadRowModel]?
     @State private var mouseUpMonitor: Any?
+    /// Penanda drag tanpa memicu render (bukan @Published). Mengubah @State
+    /// tepat saat drag mulai membuat seluruh daftar dihitung ulang.
+    @State private var dragSession = DragSession()
 
     private var actions: DownloadRowActions { .shared }
 
@@ -108,6 +111,7 @@ struct DownloadListView: View {
             // hidup lagi, termasuk saat drag dibatalkan dengan Esc.
             if mouseUpMonitor == nil {
                 mouseUpMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp]) { event in
+                    dragSession.active = false
                     frozenModels = nil
                     return event
                 }
@@ -118,6 +122,7 @@ struct DownloadListView: View {
                 NSEvent.removeMonitor(monitor)
                 mouseUpMonitor = nil
             }
+            dragSession.active = false
             frozenModels = nil
         }
         .sheet(item: $queue.torrentSelection) { state in
@@ -344,11 +349,19 @@ struct DownloadListView: View {
                     )
                     .onTapGesture { handleTap(model) }
                     .onDrag {
-                        frozenModels = models
+                        // Bekukan daftar SETELAH drag session mulai. Mengubah
+                        // state di dalam closure onDrag memicu render ulang
+                        // tepat saat tarikan pertama, sehingga terasa berat.
+                        dragSession.active = true
+                        let snapshot = models
+                        DispatchQueue.main.async {
+                            if dragSession.active { frozenModels = snapshot }
+                        }
                         return NSItemProvider(object: model.id.uuidString as NSString)
                     } preview: {
-                        // Pratinjau ringan, bukan kartu kaca penuh: snapshot
-                        // material besar membuat drag berat dan tersendat.
+                        // Pratinjau ringan: warna solid, bukan material kaca.
+                        // Render material pertama kali memakan waktu dan
+                        // membuat tarikan pertama tersendat.
                         HStack(spacing: 8) {
                             Image(systemName: iconForFile(model.name))
                                 .foregroundColor(.accentColor)
@@ -358,7 +371,10 @@ struct DownloadListView: View {
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .background(Color(nsColor: .controlBackgroundColor),
+                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.18), lineWidth: 1))
                     }
                     .onDrop(of: [.text], isTargeted: nil) { providers in
                         dropRow(providers, into: model.id)
@@ -387,11 +403,19 @@ struct DownloadListView: View {
                     )
                     .onTapGesture { handleTap(model) }
                     .onDrag {
-                        frozenModels = models
+                        // Bekukan daftar SETELAH drag session mulai. Mengubah
+                        // state di dalam closure onDrag memicu render ulang
+                        // tepat saat tarikan pertama, sehingga terasa berat.
+                        dragSession.active = true
+                        let snapshot = models
+                        DispatchQueue.main.async {
+                            if dragSession.active { frozenModels = snapshot }
+                        }
                         return NSItemProvider(object: model.id.uuidString as NSString)
                     } preview: {
-                        // Pratinjau ringan, bukan kartu kaca penuh: snapshot
-                        // material besar membuat drag berat dan tersendat.
+                        // Pratinjau ringan: warna solid, bukan material kaca.
+                        // Render material pertama kali memakan waktu dan
+                        // membuat tarikan pertama tersendat.
                         HStack(spacing: 8) {
                             Image(systemName: iconForFile(model.name))
                                 .foregroundColor(.accentColor)
@@ -401,7 +425,10 @@ struct DownloadListView: View {
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .background(Color(nsColor: .controlBackgroundColor),
+                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.18), lineWidth: 1))
                     }
                     .onDrop(of: [.text], isTargeted: nil) { providers in
                         dropRow(providers, into: model.id)
@@ -417,6 +444,7 @@ struct DownloadListView: View {
     }
 
     private func dropRow(_ providers: [NSItemProvider], into targetID: UUID) -> Bool {
+        dragSession.active = false
         frozenModels = nil
         guard let provider = providers.first else { return false }
         provider.loadObject(ofClass: NSString.self) { object, _ in
@@ -1068,6 +1096,11 @@ struct SortMenuButton: View {
         .help(NSLocalizedString("sort.title", value: "Urutkan", comment: ""))
         .accessibilityLabel(NSLocalizedString("sort.title", value: "Urutkan", comment: ""))
     }
+}
+
+/// Status drag yang dibaca tanpa memicu update SwiftUI.
+private final class DragSession {
+    var active = false
 }
 
 // MARK: - Kartu baris unduhan (Equatable: hanya model yang berubah yang gambar ulang)
