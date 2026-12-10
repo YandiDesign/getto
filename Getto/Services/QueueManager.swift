@@ -1418,7 +1418,7 @@ final class QueueManager: ObservableObject {
             }
         }
         guard let fresh = mainRun({ self.items.first(where: { $0.id == item.id }) }) else {
-            mainRun { self.probeTasks.removeValue(forKey: item.id) }
+            _ = mainRun { self.probeTasks.removeValue(forKey: item.id) }
             return
         }
         let dir = (fresh.destinationPath as NSString).deletingLastPathComponent

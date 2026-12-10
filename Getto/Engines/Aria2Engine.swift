@@ -369,12 +369,12 @@ final class Aria2Engine: DownloadEngine {
         do {
             _ = try await rpc(method: "aria2.remove", params: [engineId])
         } catch {
-            try? await rpc(method: "aria2.removeDownloadResult", params: [engineId])
+            _ = try? await rpc(method: "aria2.removeDownloadResult", params: [engineId])
             clearOptions(for: engineId)
             throw error
         }
         // Bersihkan entri hasil yang tersisa di aria2 setelah remove.
-        try? await rpc(method: "aria2.removeDownloadResult", params: [engineId])
+        _ = try? await rpc(method: "aria2.removeDownloadResult", params: [engineId])
         clearOptions(for: engineId)
     }
 
