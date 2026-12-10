@@ -2,6 +2,8 @@ import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var keyMonitor: Any?
+    private var windowObserver: NSObjectProtocol?
+    private var didPrepareWindow = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Daftarkan handler AppleEvent untuk scheme getto: & magnet: (cadangan selain SwiftUI onOpenURL)
@@ -11,15 +13,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             forEventClass: AEEventClass(kInternetEventClass),
             andEventID: AEEventID(kAEGetURL)
         )
-        // Hangatkan jalur pindah jendela. macOS menyiapkan layer/bayangan
-        // window saat perpindahan pertama; tanpa ini drag jendela pertama
-        // terasa berat walau tidak ada kerja di kode kita. Ulangi dua kali
-        // (awal + setelah UI siap) agar lapisan benar-benar hangat.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-            AppDelegate.prewarmWindowMove()
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
-            AppDelegate.prewarmWindowMove()
+        // Selesaikan kerja malas AppKit SEBELUM interaksi pertama, tepat setelah
+        // jendela benar-benar menggambar frame pertamanya (bukan lewat timer
+        // tebak-tebakan seperti sebelumnya). Tidak menggeser jendela.
+        windowObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didUpdateNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let self,
+                  let window = note.object as? NSWindow,
+                  window.isVisible, window.canBecomeMain else { return }
+            self.prepareWindowForInteraction(window)
         }
         // Space → Quick Look; Escape → tutup detail (via KeyHandler).
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
@@ -72,19 +75,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Geser jendela lalu kembalikan, plus paksa render/shadow. Cukup untuk
-    /// memicu perhitungan layer/bayangan window sebelum drag pertama.
-    private static func prewarmWindowMove() {
-        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }),
-              !window.isMiniaturized else { return }
-        let origin = window.frame.origin
-        // Geser lebih besar agar macOS benar-benar menghitung ulang layer.
-        window.setFrameOrigin(NSPoint(x: origin.x + 4, y: origin.y + 4))
+    /// Selesaikan inisialisasi malas jendela sebelum drag pertama, TANPA
+    /// mengubah tampilan:
+    /// - jadikan content view layer-backed lebih awal (AppKit mengonversi
+    ///   seluruh hierarki saat perpindahan pertama bila belum),
+    /// - paksa layout + render frame yang sudah ada,
+    /// - bangun bayangan jendela sekarang (bukan saat mouseDown pertama).
+    ///
+    /// Drag jendela tetap ditangani AppKit secara native. Jangan memasang
+    /// gesture kustom di area titlebar: itu memaksa event melewati SwiftUI
+    /// sebelum jendela bergerak.
+    private func prepareWindowForInteraction(_ window: NSWindow) {
+        guard !didPrepareWindow else { return }
+        didPrepareWindow = true
+        if let observer = windowObserver {
+            NotificationCenter.default.removeObserver(observer)
+            windowObserver = nil
+        }
+        window.isMovableByWindowBackground = false
+        window.contentView?.wantsLayer = true
+        window.contentView?.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
         window.invalidateShadow()
-        window.setFrameOrigin(origin)
         window.displayIfNeeded()
-        Logger.log("prewarm window move")
+        Logger.log("window siap untuk interaksi")
     }
 
     @objc private func handleURLEvent(_ event: NSAppleEventDescriptor, withReply reply: NSAppleEventDescriptor) {

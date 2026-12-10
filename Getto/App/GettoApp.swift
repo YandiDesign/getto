@@ -32,29 +32,27 @@ struct GettoApp: App {
             .onReceive(NotificationCenter.default.publisher(for: .gettoOpenSettings)) { _ in
                 openSettingsWindow()
             }
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
-                // Jangan autofocus kolom cari saat launch: aktif hanya saat diklik.
-                // Sekali saja (kembali dari app lain tidak boleh mencuri fokus).
-                // (Space setelah klik kartu harus Quick Look, bukan mengetik.)
-                // Dijeda 0,5 dtk karena AppKit menetapkan fokus awal SETELAH become-key.
-                if !clearedInitialFocus {
-                    NSApp.keyWindow?.makeFirstResponder(nil)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                        if !clearedInitialFocus {
-                            clearedInitialFocus = true
-                            NSApp.keyWindow?.makeFirstResponder(nil)
-                        }
-                    }
-                }
-            }
             .onAppear {
                 NotificationService.shared.requestAuthorization()
                 // Flag hanya dimatikan SETELAH user mengakui di alert.
                 if queue.settings.showFirstRunNotice { showFirstRun = true }
                 Task { await queue.start() }
-                // Repair manifest native host bila path/ID berubah (tanpa
-                // menimpa ID ekstensi yang sudah dipasang user).
-                NativeHostInstaller.repairIfNeeded()
+                // Repair manifest native host melakukan I/O ke banyak folder
+                // browser: jangan blokir main thread saat launch.
+                Task.detached(priority: .utility) { NativeHostInstaller.repairIfNeeded() }
+                // Bersihkan fokus awal SEKALI, di luar jalur event mouse.
+                // Dulu ini dipanggil sinkron dari didBecomeKey saat mouse-down
+                // pertama → re-layout besar tepat ketika drag dimulai.
+                // Jangan autofocus kolom cari saat launch: aktif saat diklik.
+                if !clearedInitialFocus {
+                    clearedInitialFocus = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                        guard let window = NSApp.keyWindow else { return }
+                        // Jangan rebut fokus bila pengguna sudah mulai mengetik.
+                        if window.firstResponder is NSTextView || window.firstResponder is NSControl { return }
+                        window.makeFirstResponder(nil)
+                    }
+                }
             }
             .alert(NSLocalizedString("firstrun.title", value: "Tanggung jawab unduhan", comment: ""), isPresented: $showFirstRun) {
                 Button(NSLocalizedString("firstrun.ok", value: "Mengerti", comment: ""), role: .cancel) {
