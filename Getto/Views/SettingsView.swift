@@ -20,37 +20,69 @@ struct SettingsView: View {
     @State private var showResetConfirm = false
     @State private var showInlineLog = false
     @State private var portInputError = false
+    /// Tab aktif untuk navigasi ringkas (aplikasi satu jendela kecil).
+    @State private var tab: Int = 0
+
+    private let tabItems: [(id: Int, title: String, icon: String)] = [
+        (0, tr("settings.tab.general", "Umum"), "gearshape"),
+        (1, tr("settings.tab.downloads", "Unduhan"), "arrow.down.circle"),
+        (2, tr("settings.tab.video", "Video"), "play.rectangle"),
+        (3, tr("settings.tab.torrent", "Torrent"), "arrow.left.arrow.right.circle"),
+        (4, tr("settings.tab.network", "Jaringan"), "network"),
+        (5, tr("settings.tab.browser", "Browser"), "puzzlepiece.extension"),
+        (6, tr("settings.tab.advanced", "Lanjutan"), "wrench.and.screwdriver"),
+    ]
 
     var body: some View {
-        TabView {
-            generalTab
-                .tabItem { Label(tr("settings.tab.general", "Umum"), systemImage: "gearshape") }
-                .tag(0)
-            downloadsTab
-                .tabItem { Label(tr("settings.tab.downloads", "Unduhan"), systemImage: "arrow.down.circle") }
-                .tag(1)
-            videoTab
-                .tabItem { Label(tr("settings.tab.video", "Video"), systemImage: "play.rectangle") }
-                .tag(2)
-            torrentTab
-                .tabItem { Label(tr("settings.tab.torrent", "Torrent"), systemImage: "arrow.left.arrow.right.circle") }
-                .tag(3)
-            networkTab
-                .tabItem { Label(tr("settings.tab.network", "Jaringan"), systemImage: "network") }
-                .tag(4)
-            browserTab
-                .tabItem { Label(tr("settings.tab.browser", "Browser"), systemImage: "puzzlepiece.extension") }
-                .tag(5)
-            advancedTab
-                .tabItem { Label(tr("settings.tab.advanced", "Lanjutan"), systemImage: "wrench.and.screwdriver") }
-                .tag(6)
+        VStack(spacing: 0) {
+            // TabView macOS tidak muat di jendela 440 pt; chip yang bisa
+            // digulir horizontal mempertahankan semua tab yang sama.
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(tabItems, id: \.id) { item in
+                        Button { tab = item.id } label: {
+                            Label(item.title, systemImage: item.icon)
+                                .font(.caption.weight(tab == item.id ? .semibold : .regular))
+                                .foregroundColor(tab == item.id ? .accentColor : .primary)
+                                .lineLimit(1)
+                                .padding(.horizontal, 10)
+                                .frame(height: 28)
+                                .background(Capsule().fill(
+                                    tab == item.id
+                                        ? Color.accentColor.opacity(0.16)
+                                        : Color.primary.opacity(0.05)))
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .noFocusRing()
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+            Divider()
+            tabContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         // queue.settings bisa berubah dari DetailPanel/QueueManager; jaga agar
         // salinan value di VM tetap sinkron (VM menyaring write-back -> no loop).
         .onReceive(QueueManager.shared.$settings) { newSettings in
             vm.syncFromQueue(newSettings)
         }
-        .frame(minWidth: 620, minHeight: 540)
+        .frame(minWidth: 360, minHeight: 460)
+    }
+
+    @ViewBuilder
+    private var tabContent: some View {
+        switch tab {
+        case 1: downloadsTab
+        case 2: videoTab
+        case 3: torrentTab
+        case 4: networkTab
+        case 5: browserTab
+        case 6: advancedTab
+        default: generalTab
+        }
     }
 
     // MARK: - Kerangka halaman
@@ -75,8 +107,8 @@ struct SettingsView: View {
                 .padding(.bottom, 2)
                 content()
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 18)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -207,10 +239,23 @@ struct SettingsView: View {
                        isOn: $vm.settings.organizeByCategory)
                 Toggle(tr("settings.shutdown", "Matikan komputer saat semua unduhan selesai"),
                        isOn: $vm.settings.shutdownWhenDone)
+                Toggle(tr("settings.sleep", "Tidurkan komputer saat semua unduhan selesai"),
+                       isOn: $vm.settings.sleepWhenDone)
                 note(tr("settings.shutdownNote", "Komputer dimatikan 60 detik setelah selesai (bisa dibatalkan dengan menambah unduhan). Butuh izin Aksesibilitas saat pertama dipakai."))
+                row(tr("settings.postShortcut", "Jalankan Shortcut setelah selesai")) {
+                    TextField(tr("settings.postShortcutPlaceholder", "Nama Shortcut"), text: $vm.settings.postRunShortcut)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 200)
+                }
             }
 
-            note(tr("settings.privacy", "Getto tidak mengirim data apa pun ke server pihak ketiga."))
+            SettingsCard(tr("settings.section.privacy", "Privasi & file"), icon: "lock") {
+                Toggle(tr("settings.applyTags", "Beri tag Finder (kategori + Getto) pada file selesai"),
+                       isOn: $vm.settings.applyFinderTags)
+                Toggle(tr("settings.incognitoMode", "Mode privat (jangan simpan Riwayat)"),
+                       isOn: $vm.settings.incognitoMode)
+                note(tr("settings.privacy", "Getto tidak mengirim data apa pun ke server pihak ketiga."))
+            }
         }
     }
 
@@ -233,6 +278,12 @@ struct SettingsView: View {
                 stepper(String(format: tr("settings.engineRetry", "Retry mesin gagal: %d kali"), vm.settings.maxEngineRetryAttempts),
                         value: $vm.settings.maxEngineRetryAttempts, range: 0...5)
                 note(tr("settings.retriesNote", "Retry unduhan mengulang satu berkas; retry mesin menyalakan ulang aria2 setelah gagal total."))
+                Toggle(tr("settings.validateResume", "Validasi ETag/Last-Modified saat melanjutkan unduhan"),
+                       isOn: $vm.settings.validateResume)
+                note(tr("settings.validateResumeNote", "Mencegah file tercampur versi bila server mengganti isi berkas di URL yang sama."))
+                Toggle(tr("settings.powerSaver", "Hemat daya otomatis saat baterai / hotspot"),
+                       isOn: $vm.settings.powerSaverEnabled)
+                note(tr("settings.powerSaverNote", "Membatasi unduhan bersamaan menjadi 1 saat memakai baterai, Low Power Mode, atau tethering."))
             }
 
             SettingsCard(tr("settings.section.speed", "Kecepatan"), icon: "speedometer") {
@@ -277,6 +328,11 @@ struct SettingsView: View {
                     .labelsHidden()
                     .frame(width: 150)
                 }
+            }
+
+            SettingsCard(tr("settings.section.domains", "Folder per domain"), icon: "folder") {
+                DomainRulesEditor(rules: $vm.settings.domainFolderRules)
+                note(tr("settings.domainsNote", "Satu aturan per baris: domain=folder. Contoh: youtube.com=Video. Subdomain ikut cocok dengan domain induknya."))
             }
         }
     }
@@ -715,5 +771,69 @@ private struct SettingsCard<Content: View>: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.08))
         )
+    }
+}
+
+// MARK: - Editor aturan folder per domain
+
+/// Editor teks sederhana `domain=folder` per baris. Nilai baru diterapkan saat
+/// "Simpan" agar mengetik tidak memicu penyimpanan ulang setiap huruf.
+private struct DomainRulesEditor: View {
+    @Binding var rules: [String: String]
+    @State private var text: String = ""
+    @State private var loaded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextEditor(text: $text)
+                .font(.system(.caption, design: .monospaced))
+                .frame(minHeight: 80, maxHeight: 140)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color.secondary.opacity(0.3))
+                )
+            HStack {
+                Text(tr("settings.domainsFormat", "Format: domain=folder, satu per baris"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button(tr("settings.domainsSave", "Simpan")) {
+                    rules = Self.parse(text)
+                }
+                .noFocusRing()
+            }
+            if !rules.isEmpty {
+                Text(rules.map { "\($0.key) → \($0.value)" }.sorted().joined(separator: "  •  "))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+        }
+        .onAppear {
+            guard !loaded else { return }
+            loaded = true
+            text = Self.render(rules)
+        }
+        .onChange(of: rules) { newValue in
+            // Perubahan dari luar (mis. reset pengaturan) → sinkronkan teks.
+            if Self.parse(text) != newValue { text = Self.render(newValue) }
+        }
+    }
+
+    static func parse(_ text: String) -> [String: String] {
+        var out: [String: String] = [:]
+        for line in text.split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: "=", maxSplits: 1)
+            guard parts.count == 2 else { continue }
+            let key = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
+            let value = parts[1].trimmingCharacters(in: .whitespaces)
+            guard !key.isEmpty, !value.isEmpty else { continue }
+            out[key] = value
+        }
+        return out
+    }
+
+    static func render(_ rules: [String: String]) -> String {
+        rules.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: "\n")
     }
 }

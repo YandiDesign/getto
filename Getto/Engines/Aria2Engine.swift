@@ -293,7 +293,8 @@ final class Aria2Engine: DownloadEngine {
     // MARK: - DownloadEngine
 
     func add(urlString: String, fileName: String, destinationDirectory: String, segments: Int,
-             headers: [String: String] = [:], checksum: ExpectedChecksum? = nil) async throws -> String {
+             headers: [String: String] = [:], checksum: ExpectedChecksum? = nil,
+             minSplitSize: Int64 = 1024 * 1024, mirrors: [String] = []) async throws -> String {
         guard URL(string: urlString) != nil else { throw EngineError.invalidURL }
         let safe = DownloadItem.sanitizedFileName(fileName)
         var options: [String: Any] = [
@@ -301,6 +302,7 @@ final class Aria2Engine: DownloadEngine {
             "out": safe,
             "split": "\(max(1, min(16, segments)))",
             "max-connection-per-server": "\(max(1, min(16, segments)))",
+            "min-split-size": "\(max(1024 * 1024, minSplitSize))",
             "continue": "true"
         ]
         if let checksum { options["checksum"] = checksum.aria2Value }
@@ -313,7 +315,15 @@ final class Aria2Engine: DownloadEngine {
         if !headerLines.isEmpty {
             options["header"] = headerLines
         }
-        let params: [Any] = [[urlString], options]
+        // Mirror Metalink: aria2 mencoba semua URI untuk file yang sama.
+        // Validasi ulang di sini (bukan hanya di parser) agar tidak ada skema
+        // aneh/kontrol yang lolos ke mesin.
+        let safeMirrors = mirrors.filter { raw in
+            guard let u = URL(string: raw), let scheme = u.scheme?.lowercased(),
+                  supportedDownloadSchemes.contains(scheme) else { return false }
+            return !raw.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
+        }
+        let params: [Any] = [[urlString] + safeMirrors, options]
         let result = try await rpc(method: "aria2.addUri", params: params)
         guard let gid = result as? String else { throw EngineError.rpcFailed("addUri tanpa gid") }
         storeOptions(options, for: gid)

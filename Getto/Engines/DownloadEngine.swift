@@ -6,7 +6,8 @@ protocol DownloadEngine: AnyObject {
     /// Tambah unduhan baru, kembalikan ID internal engine (mis. aria2 gid).
     /// headers: header HTTP kustom (Cookie/Referer dari browser, auth, dsb).
     func add(urlString: String, fileName: String, destinationDirectory: String, segments: Int,
-             headers: [String: String], checksum: ExpectedChecksum?) async throws -> String
+             headers: [String: String], checksum: ExpectedChecksum?,
+             minSplitSize: Int64, mirrors: [String]) async throws -> String
     func pause(engineId: String) async throws
     func resume(engineId: String) async throws
     func cancel(engineId: String) async throws
@@ -132,6 +133,9 @@ func googleDriveDirectURL(_ raw: String) -> String? {
 func friendlyErrorMessage(_ raw: String) -> String {
     let t = { (key: String, fallback: String) in NSLocalizedString(key, value: fallback, comment: "") }
     let r = raw.lowercased()
+    if r.contains("drm") || r.contains("fairplay") || r.contains("sample-aes") {
+        return t("err.drm", "Stream ini dilindungi DRM sehingga tidak bisa diunduh. Getto hanya mendukung HLS/DASH tanpa DRM.")
+    }
     if r.contains("private video") || r.contains("login required") { return t("err.private", "Video ini privat atau butuh login.") }
     if r.contains("unsupported url") || r.contains("no video formats") { return t("err.unsupported", "Situs ini tidak didukung atau tidak ada media yang bisa diunduh.") }
     if r.contains("no space") || r.contains("disk penuh") { return t("err.diskfull", "Disk penuh. Bebaskan ruang lalu coba lagi.") }
@@ -339,4 +343,158 @@ func hasEnoughDiskSpace(available: Int64, required: Int64) -> Bool {
     guard required > 0 else { return true }
     guard available >= 0 else { return true }
     return available >= Int64(Double(required) * 1.05)
+}
+
+/// Skema URL yang didukung mesin unduh. aria2 yang dibundel mendukung
+/// HTTP(S), FTP, dan SFTP (libssh2), jadi semua ini boleh masuk antrean.
+let supportedDownloadSchemes: Set<String> = ["http", "https", "ftp", "sftp"]
+
+// MARK: - Validasi resume (ETag / Last-Modified)
+
+/// Hasil pemeriksaan sebelum melanjutkan file parsial.
+enum ResumeDecision: Equatable {
+    /// Aman dilanjutkan (validator sama, atau belum ada data parsial).
+    case resume
+    /// Harus mulai dari nol: server mengubah file atau tidak mendukung range.
+    case restart(String)
+    /// Tidak ada validator yang bisa dibandingkan. Lanjutkan, tapi beri tahu.
+    case unknown
+}
+
+/// Normalisasi ETag: buang spasi dan tanda kutip; ETag lemah (`W/"…"`)
+/// dianggap sama selama isi tag-nya sama.
+func normalizedETag(_ raw: String?) -> String? {
+    guard var t = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+    if t.hasPrefix("W/") || t.hasPrefix("w/") { t.removeFirst(2) }
+    t = t.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+    return t.isEmpty ? nil : t
+}
+
+/// Murni: putuskan resume/restart berdasarkan validator yang tersimpan saat
+/// unduhan dimulai vs. respons server sekarang. `hasPartialData == false`
+/// selalu `.resume` (tidak ada versi lama untuk dicampur).
+func resumeDecision(storedETag: String?, storedLastModified: String?,
+                    newETag: String?, newLastModified: String?,
+                    acceptsRanges: Bool?, hasPartialData: Bool) -> ResumeDecision {
+    guard hasPartialData else { return .resume }
+    if acceptsRanges == false { return .restart("server tidak mendukung resume") }
+    if let old = normalizedETag(storedETag), let new = normalizedETag(newETag) {
+        return old == new ? .resume : .restart("ETag berubah")
+    }
+    if let old = storedLastModified?.trimmingCharacters(in: .whitespacesAndNewlines), !old.isEmpty,
+       let new = newLastModified?.trimmingCharacters(in: .whitespacesAndNewlines), !new.isEmpty {
+        return old == new ? .resume : .restart("Last-Modified berubah")
+    }
+    return .unknown
+}
+
+/// Murni: adaptasi segmentasi ke ukuran file. aria2 tidak memecah rentang
+/// lebih kecil dari `2 × min-split-size`, jadi file kecil tidak perlu 16
+/// koneksi. Target: tiap segmen minimal ~4 MiB, min-split 1–64 MiB.
+func dynamicSegmentation(totalBytes: Int64, requested: Int) -> (segments: Int, minSplitSize: Int64) {
+    let wanted = max(1, min(16, requested))
+    let mib: Int64 = 1024 * 1024
+    guard totalBytes > 0 else { return (wanted, mib) }
+    let targetSegment: Int64 = 4 * mib
+    let segments = max(1, min(wanted, Int(max(1, totalBytes / targetSegment))))
+    let minSplit = max(mib, min(64 * mib, totalBytes / Int64(segments * 2)))
+    return (segments, minSplit)
+}
+
+// MARK: - Peringatan nama file & stream
+
+/// Ekstensi yang bisa dieksekusi/dipasang macOS.
+let executableFileExtensions: Set<String> = [
+    "exe", "app", "command", "sh", "bat", "cmd", "com", "cpl", "scr", "pif",
+    "vb", "vbs", "js", "jse", "ws", "wsf", "wsh", "msi", "jar", "ps1", "pkg",
+    "dmg", "workflow", "term", "scpt", "action", "mpkg"
+]
+
+/// Murni: nama file yang menyamarkan ekstensi berbahaya di balik ekstensi
+/// "aman" (`invoice.pdf.exe`, `foto.jpg.app`) atau memakai kontrol bidi.
+func deceptiveFileNameWarning(_ fileName: String) -> String? {
+    if DownloadItem.containsBidiControl(fileName) { return "bidi" }
+    let parts = fileName.lowercased().split(separator: ".").map(String.init)
+    guard parts.count >= 3 else { return nil }
+    let last = parts.last ?? ""
+    guard executableFileExtensions.contains(last) else { return nil }
+    return "double-extension:\(parts.dropLast().joined(separator: "."))"
+}
+
+/// Murni: URL manifest streaming (HLS/DASH) yang bisa diunduh tanpa DRM.
+/// yt-dlp menangani HLS/DASH jauh lebih baik daripada mesin HTTP biasa.
+func isStreamingManifestURL(_ raw: String) -> Bool {
+    guard let comps = URLComponents(string: raw) else { return false }
+    let path = comps.path.lowercased()
+    if path.hasSuffix(".m3u8") || path.hasSuffix(".mpd") { return true }
+    let query = (comps.query ?? "").lowercased()
+    return query.contains("format=m3u8") || query.contains("format=dash")
+        || query.contains("manifest=m3u8")
+}
+
+// MARK: - Metalink (mirror)
+
+/// Satu entri `<file>` dari dokumen Metalink (v3 `meta4` atau v4).
+struct MetalinkEntry: Equatable {
+    var name: String
+    var size: Int64?
+    var urls: [String]
+}
+
+/// Parser Metalink minimal: kumpulkan `name`/`size`/`url` per elemen `file`.
+/// Cukup untuk mirror unduhan langsung; `metaurl` (torrent) diabaikan.
+enum MetalinkParser {
+    static func parse(_ data: Data) -> [MetalinkEntry] {
+        let delegate = Delegate()
+        let parser = XMLParser(data: data)
+        parser.delegate = delegate
+        guard parser.parse() else { return [] }
+        return delegate.entries
+    }
+
+    private final class Delegate: NSObject, XMLParserDelegate {
+        var entries: [MetalinkEntry] = []
+        private var currentName: String?
+        private var currentSize: Int64?
+        private var currentURLs: [String] = []
+        private var text = ""
+
+        func parser(_ parser: XMLParser, didStartElement elementName: String,
+                    namespaceURI: String?, qualifiedName qName: String?,
+                    attributes attributeDict: [String: String] = [:]) {
+            text = ""
+            if elementName == "file" {
+                currentName = attributeDict["name"]
+                currentSize = nil
+                currentURLs = []
+            }
+        }
+
+        func parser(_ parser: XMLParser, foundCharacters string: String) { text += string }
+
+        func parser(_ parser: XMLParser, didEndElement elementName: String,
+                    namespaceURI: String?, qualifiedName qName: String?) {
+            let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            switch elementName {
+            case "size":
+                if currentName != nil, let n = Int64(value), n > 0 { currentSize = n }
+            case "url":
+                if currentName != nil,
+                   let url = URL(string: value), let scheme = url.scheme?.lowercased(),
+                   supportedDownloadSchemes.contains(scheme),
+                   !value.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+                    currentURLs.append(value)
+                }
+            case "file":
+                if let name = currentName, !currentURLs.isEmpty {
+                    entries.append(MetalinkEntry(name: name, size: currentSize, urls: currentURLs))
+                }
+                currentName = nil
+                currentURLs = []
+            default:
+                break
+            }
+            text = ""
+        }
+    }
 }

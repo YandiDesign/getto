@@ -78,6 +78,18 @@ struct DownloadItem: Identifiable, Codable, Hashable {
     var expectedChecksum: String?
     /// Prioritas antrean: 0 = tinggi, 1 = normal, 2 = rendah.
     var priority: Int = 1
+    /// Validator server saat data parsial mulai diunduh. Dipakai untuk
+    /// memastikan resume tidak mencampur dua versi file yang berbeda.
+    var remoteETag: String?
+    var remoteLastModified: String?
+    /// Server mendukung byte range (bisa resume / multi-koneksi). nil = belum tahu.
+    var acceptsRanges: Bool?
+    /// Peringatan keamanan terakhir (sertifikat server bermasalah, nama file
+    /// menipu, dst). Ditampilkan di panel detail, bukan menggagalkan diam-diam.
+    var securityWarning: String?
+    /// Mirror tambahan dari Metalink (`.metalink`/`.meta4`). aria2 mencoba
+    /// semua URL untuk file yang sama.
+    var mirrorURLs: [String] = []
 
     // Decoding toleran: antrean lama tanpa field baru tetap terbaca.
     init(urlString: String, fileName: String, destinationPath: String,
@@ -119,6 +131,11 @@ struct DownloadItem: Identifiable, Codable, Hashable {
         headers = try c.decodeIfPresent([String: String].self, forKey: .headers) ?? [:]
         expectedChecksum = try c.decodeIfPresent(String.self, forKey: .expectedChecksum)
         priority = try c.decodeIfPresent(Int.self, forKey: .priority) ?? 1
+        remoteETag = try c.decodeIfPresent(String.self, forKey: .remoteETag)
+        remoteLastModified = try c.decodeIfPresent(String.self, forKey: .remoteLastModified)
+        acceptsRanges = try c.decodeIfPresent(Bool.self, forKey: .acceptsRanges)
+        securityWarning = try c.decodeIfPresent(String.self, forKey: .securityWarning)
+        mirrorURLs = try c.decodeIfPresent([String].self, forKey: .mirrorURLs) ?? []
     }
 
     var progress: Double {
@@ -168,12 +185,24 @@ struct DownloadItem: Identifiable, Codable, Hashable {
         return url.host ?? "unduhan"
     }
 
+    /// Karakter kontrol bidi (RLO/LRO/isolate) bisa membalik tampilan nama
+    /// file sehingga `invoice\u{202E}fdp.exe` terlihat seperti `invoice.exe.pdf`.
+    static func isBidiControl(_ c: Unicode.Scalar) -> Bool {
+        (0x202A...0x202E).contains(c.value) || (0x2066...0x2069).contains(c.value)
+            || c.value == 0x200E || c.value == 0x200F || c.value == 0x061C
+    }
+
+    static func containsBidiControl(_ name: String) -> Bool {
+        name.unicodeScalars.contains { isBidiControl($0) }
+    }
+
     /// Sanitasi nama file: cegah path traversal & karakter ilegal.
     static func sanitizedFileName(_ name: String) -> String {
-        // Buang SEMUA kontrol C0/DEL — bukan hanya di ujung — agar nama file
-        // dari Content-Disposition tidak bisa dipakai untuk log forging.
+        // Buang SEMUA kontrol C0/DEL dan kontrol bidi — bukan hanya di ujung —
+        // agar nama file dari Content-Disposition tidak bisa dipakai untuk log
+        // forging atau menyamarkan ekstensi.
         let controlFree = String(name.unicodeScalars.filter {
-            !($0.value < 0x20 || $0.value == 0x7F)
+            !($0.value < 0x20 || $0.value == 0x7F) && !isBidiControl($0)
         })
         var s = controlFree.replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: ":", with: "_")

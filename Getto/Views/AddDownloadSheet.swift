@@ -214,7 +214,7 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(20)
-        .frame(minWidth: 560, idealWidth: 720, minHeight: 460, idealHeight: 620)
+        .frame(minWidth: 340, idealWidth: 420, minHeight: 400, idealHeight: 600)
         .onAppear {
             // Teks dari quick-paste / ⌘V / menu bar lebih utama daripada clipboard.
             if !initialText.isEmpty && linkText.isEmpty {
@@ -494,7 +494,7 @@ struct TorrentFilePickerSheet: View {
             }
         }
         .padding()
-        .frame(minWidth: 480, minHeight: 340)
+        .frame(minWidth: 360, minHeight: 320)
         .onExitCommand { onCancel(); dismiss() }
     }
 }
@@ -553,7 +553,7 @@ struct PlaylistPickerSheet: View {
             }
         }
         .padding()
-        .frame(minWidth: 520, minHeight: 380)
+        .frame(minWidth: 360, minHeight: 360)
         .onExitCommand { dismiss() }
     }
 }

@@ -1,4 +1,80 @@
 import Foundation
+import Darwin
+
+/// Atribut extended file (xattr) yang penting untuk keamanan macOS.
+/// `com.apple.quarantine` adalah yang dibaca Gatekeeper: kalau hilang saat
+/// ekstraksi, isi arsip berbahaya bisa lolos pemeriksaan diam-diam.
+enum ExtendedAttributes {
+    static let quarantine = "com.apple.quarantine"
+
+    static func value(_ name: String, at url: URL) -> Data? {
+        url.withUnsafeFileSystemRepresentation { path -> Data? in
+            guard let path else { return nil }
+            let size = getxattr(path, name, nil, 0, 0, 0)
+            guard size > 0 else { return nil }
+            var data = Data(count: size)
+            let read = data.withUnsafeMutableBytes {
+                getxattr(path, name, $0.baseAddress, size, 0, 0)
+            }
+            return read == size ? data : nil
+        }
+    }
+
+    @discardableResult
+    static func set(_ name: String, value: Data, at url: URL) -> Bool {
+        url.withUnsafeFileSystemRepresentation { path -> Bool in
+            guard let path else { return false }
+            return value.withUnsafeBytes {
+                setxattr(path, name, $0.baseAddress, value.count, 0, 0)
+            } == 0
+        }
+    }
+
+    /// Salin quarantine dari `source` ke `destination` dan seluruh isinya
+    /// (bila folder). Tidak melakukan apa pun kalau sumber tidak ber-quarantine.
+    static func copyQuarantine(from source: URL, to destination: URL) {
+        guard let flag = value(quarantine, at: source) else { return }
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: destination.path, isDirectory: &isDir) else { return }
+        set(quarantine, value: flag, at: destination)
+        guard isDir.boolValue,
+              let walker = fm.enumerator(at: destination,
+                                        includingPropertiesForKeys: [.isDirectoryKey]) else { return }
+        for case let child as URL in walker {
+            let dir = (try? child.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
+            if !dir { set(quarantine, value: flag, at: child) }
+        }
+    }
+}
+
+/// Tag Finder untuk file selesai (opsional, diaktifkan di Pengaturan).
+enum FinderTagging {
+    /// Tag "Getto" + nama kategori file. Murni, bisa diuji.
+    static func tags(for fileName: String) -> [String] {
+        let item = DownloadItem(urlString: "", fileName: fileName, destinationPath: "")
+        let category: String?
+        switch item.fileCategory {
+        case .documents: category = NSLocalizedString("cat.documents", value: "Dokumen", comment: "")
+        case .archives: category = NSLocalizedString("cat.archives", value: "Arsip", comment: "")
+        case .images: category = NSLocalizedString("cat.images", value: "Gambar", comment: "")
+        case .music: category = NSLocalizedString("cat.music", value: "Musik", comment: "")
+        case .videos: category = NSLocalizedString("cat.videos", value: "Video", comment: "")
+        case .apps: category = NSLocalizedString("cat.apps", value: "Aplikasi", comment: "")
+        default: category = nil
+        }
+        return ["Getto"] + (category.map { [$0] } ?? [])
+    }
+
+    /// Tulis tag Finder (`com.apple.metadata:_kMDItemUserTags`).
+    @discardableResult
+    static func apply(tags: [String], to url: URL) -> Bool {
+        guard !tags.isEmpty,
+              let data = try? PropertyListSerialization.data(
+                fromPropertyList: tags, format: .binary, options: 0) else { return false }
+        return ExtendedAttributes.set("com.apple.metadata:_kMDItemUserTags", value: data, at: url)
+    }
+}
 
 /// Ekstraksi arsip yang tidak mempercayai isi arsip (download dari internet).
 ///
@@ -144,6 +220,8 @@ enum ArchiveExtractor {
             let target = uniqueDestination(for: name, in: destinationDirectory)
             do {
                 try fm.moveItem(at: source, to: target)
+                // Gatekeeper hanya memeriksa file yang masih ber-quarantine.
+                ExtendedAttributes.copyQuarantine(from: archive, to: target)
                 moved.append(target)
             } catch {
                 throw ArchiveExtractorError.extractionFailed(error.localizedDescription)

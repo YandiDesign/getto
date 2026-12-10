@@ -2,6 +2,8 @@ import AppKit
 import Foundation
 import Combine
 import Network
+import Security
+import IOKit.ps
 
 /// Jalankan blok di actor yang sama tanpa melintasi batas async. Dipakai
 /// di dalam class @MainActor supaya `inout` akses ke `items` tidak melewati
@@ -75,14 +77,12 @@ final class QueueManager: ObservableObject {
             // Debounce agresif: Settings bisa mengubah field per keystroke.
             scheduleSettingsSave()
             if aria2.isRunning { applyBandwidthLimitDebounced() }
-            // Tepi toggle shutdown: nyalakan → evaluasi langsung (mis. semua sudah
-            // selesai); matikan → batalkan jadwal tertunda.
-            if !oldValue.shutdownWhenDone && settings.shutdownWhenDone {
-                maybeScheduleShutdown()
-            }
-            if oldValue.shutdownWhenDone && !settings.shutdownWhenDone {
-                cancelPendingShutdown()
-            }
+            // Tepi toggle aksi daya (mati/tidur): nyalakan → evaluasi langsung
+            // (mis. semua sudah selesai); matikan → batalkan jadwal tertunda.
+            let wasArmed = oldValue.shutdownWhenDone || oldValue.sleepWhenDone
+            let isArmed = settings.shutdownWhenDone || settings.sleepWhenDone
+            if !wasArmed && isArmed { maybeScheduleShutdown() }
+            if wasArmed && !isArmed { cancelPendingShutdown() }
         }
     }
 
@@ -105,6 +105,13 @@ final class QueueManager: ObservableObject {
     private var saveWorkItem: DispatchWorkItem?
     private var pathMonitor: NWPathMonitor?
     private var wasOffline = false
+    /// Jaringan mahal (hotspot/tethering) → hemat daya.
+    private var networkIsExpensive = false
+    /// Status daya untuk mode hemat otomatis.
+    private var onBatteryPower = false
+    private var lowPowerMode = false
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var powerObserver: NSObjectProtocol?
     /// Item yang benar-benar memakai slot mesin. Torrent yang sedang seeding
     /// juga memakai slot, jadi harus ikut dihitung (dulu tidak, sehingga
     /// batas unduhan bersamaan bisa terlampaui).
@@ -182,6 +189,8 @@ final class QueueManager: ObservableObject {
             startPolling()
             startBandwidthScheduler()
             startReachability()
+            startSystemObservers()
+            refreshPowerState()
         } catch {
             Logger.log("aria2 start gagal: \(error)")
             engineHealth = .failed
@@ -327,6 +336,7 @@ final class QueueManager: ObservableObject {
         bandwidthApplyWorkItem = nil
         pathMonitor?.cancel()
         pathMonitor = nil
+        stopSystemObservers()
         for task in retryTasks.values { task.cancel() }
         retryTasks.removeAll()
         for task in probeTasks.values { task.cancel() }
@@ -350,16 +360,102 @@ final class QueueManager: ObservableObject {
         monitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
             let online = path.status == .satisfied
+            let expensive = path.isExpensive
             Task { @MainActor in
                 let wasOffline = self.wasOffline
                 self.wasOffline = !online
-                guard online, wasOffline else { return }
+                self.networkIsExpensive = expensive
+                guard online, wasOffline else {
+                    // Hotspot ↔ Wi-Fi mengubah batas konkurensi hemat daya.
+                    self.launchNextIfNeeded()
+                    return
+                }
                 Logger.log("jaringan kembali — lanjutkan antrean")
                 self.launchNextIfNeeded()
             }
         }
         monitor.start(queue: DispatchQueue.global(qos: .utility))
         pathMonitor = monitor
+    }
+
+    // MARK: - Tidur/bangun & hemat daya
+
+    /// Daftarkan observer bangun-dari-tidur dan perubahan mode daya.
+    /// Idempoten: dipanggil ulang saat `start()` dipanggil lagi.
+    private func startSystemObservers() {
+        guard workspaceObservers.isEmpty, powerObserver == nil else { return }
+        let center = NSWorkspace.shared.notificationCenter
+        workspaceObservers.append(center.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            Task { @MainActor in self.handleSystemWake() }
+        })
+        workspaceObservers.append(center.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+        ) { _ in
+            Logger.log("sistem akan tidur")
+        })
+        powerObserver = NotificationCenter.default.addObserver(
+            forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            Task { @MainActor in self.refreshPowerState() }
+        }
+    }
+
+    private func stopSystemObservers() {
+        let center = NSWorkspace.shared.notificationCenter
+        for observer in workspaceObservers { center.removeObserver(observer) }
+        workspaceObservers.removeAll()
+        if let powerObserver { NotificationCenter.default.removeObserver(powerObserver) }
+        powerObserver = nil
+    }
+
+    /// Setelah bangun: aria2 bisa mati atau socket basi. Nyalakan ulang bila
+    /// perlu, terapkan ulang batas bandwidth, lalu lancarkan antrean.
+    func handleSystemWake() {
+        Logger.log("bangun dari tidur")
+        refreshPowerState()
+        guard !isStopping else { return }
+        if aria2.isRunning {
+            lastAppliedGlobalLimitKBps = nil
+            applyBandwidthLimit()
+            launchNextIfNeeded()
+        } else {
+            engineHealth = .unknown
+            Task { await start() }
+        }
+    }
+
+    private func refreshPowerState() {
+        lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+        onBatteryPower = Self.isOnBatteryPower()
+        launchNextIfNeeded()
+    }
+
+    /// True bila Mac berjalan dari baterai. IOKit.ps tidak butuh izin apa pun.
+    nonisolated static func isOnBatteryPower() -> Bool {
+        guard let snapshot = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let sources = IOPSCopyPowerSourcesList(snapshot)?.takeRetainedValue() as? [CFTypeRef] else {
+            return false
+        }
+        for source in sources {
+            guard let desc = IOPSGetPowerSourceDescription(snapshot, source)?.takeUnretainedValue() as? [String: Any] else { continue }
+            if (desc[kIOPSPowerSourceStateKey] as? String) == kIOPSBatteryPowerValue { return true }
+        }
+        return false
+    }
+
+    /// Hemat daya aktif saat baterai, Low Power Mode, atau hotspot/tethering.
+    var powerSaverActive: Bool {
+        settings.powerSaverEnabled && (lowPowerMode || onBatteryPower || networkIsExpensive)
+    }
+
+    /// Batas unduhan bersamaan efektif (mode hemat membatasi ke 1).
+    var effectiveMaxConcurrentDownloads: Int {
+        let base = max(1, settings.maxConcurrentDownloads)
+        return powerSaverActive ? min(base, 1) : base
     }
 
     // MARK: - Tambah unduhan
@@ -504,7 +600,7 @@ final class QueueManager: ObservableObject {
             }
             if normalized.lowercased().hasPrefix("magnet:?") {
                 created.append(addMagnet(normalized))
-            } else if ClipboardService.isVideoURL(normalized) {
+            } else if ClipboardService.isVideoURL(normalized) || isStreamingManifestURL(normalized) {
                 created.append(addMediaPlaceholder(url: normalized, headers: cleanHeaders))
             } else {
                 created.append(addHTTP(url: normalized, headers: cleanHeaders))
@@ -540,8 +636,35 @@ final class QueueManager: ObservableObject {
         return DownloadItem.sanitizedFileName(out)
     }
 
-    private func resolvedDestination(fileName: String) -> (dir: String, finalName: String) {
-        let dir = settings.downloadDirectory
+    /// Subfolder aturan-domain untuk URL ini (cocok persis, lalu domain induk).
+    /// Murni, bisa diuji.
+    nonisolated static func domainFolder(for urlString: String, rules: [String: String]) -> String? {
+        guard let rawHost = URL(string: urlString)?.host?.lowercased(), !rawHost.isEmpty else { return nil }
+        let host = rawHost.hasPrefix("www.") ? String(rawHost.dropFirst(4)) : rawHost
+        func clean(_ raw: String) -> String? {
+            let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !t.isEmpty else { return nil }
+            let s = DownloadItem.sanitizedFileName(t)
+            return s == "unduhan" ? nil : s
+        }
+        var normalized: [String: String] = [:]
+        for (key, value) in rules {
+            let k = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !k.isEmpty else { continue }
+            normalized[k.hasPrefix("www.") ? String(k.dropFirst(4)) : k] = value
+        }
+        if let exact = normalized[host] { return clean(exact) }
+        let parent = normalized.keys
+            .filter { host.hasSuffix("." + $0) }
+            .max(by: { $0.count < $1.count })
+        return parent.flatMap { clean(normalized[$0] ?? "") }
+    }
+
+    private func resolvedDestination(fileName: String, urlString: String? = nil) -> (dir: String, finalName: String) {
+        var dir = settings.downloadDirectory
+        if let urlString, let folder = Self.domainFolder(for: urlString, rules: settings.domainFolderRules) {
+            dir = (dir as NSString).appendingPathComponent(folder)
+        }
         var name = DownloadItem.sanitizedFileName(fileName)
         let fm = FileManager.default
         switch settings.duplicateBehavior {
@@ -565,7 +688,7 @@ final class QueueManager: ObservableObject {
 
     func addHTTP(url: String, headers: [String: String] = [:]) -> DownloadItem {
         var name = DownloadItem.fileNameFrom(urlString: url)
-        let (dir, final) = resolvedDestination(fileName: name)
+        let (dir, final) = resolvedDestination(fileName: name, urlString: url)
         name = final
         var item = DownloadItem(urlString: url, fileName: name, destinationPath: (dir as NSString).appendingPathComponent(name), kind: .http)
         item.headers = headers
@@ -591,8 +714,14 @@ final class QueueManager: ObservableObject {
     }
 
     func addMediaPlaceholder(url: String, headers: [String: String] = [:]) -> DownloadItem {
-        let name = DownloadItem.sanitizedFileName(DownloadItem.fileNameFrom(urlString: url))
-        let (dir, final) = resolvedDestination(fileName: name + ".mp4")
+        var base = DownloadItem.fileNameFrom(urlString: url)
+        // Manifest HLS/DASH bukan nama file media sebenarnya: buang ekstensinya
+        // agar hasilnya tidak dinamai "index.m3u8.mp4".
+        if ["m3u8", "mpd"].contains((base as NSString).pathExtension.lowercased()) {
+            base = (base as NSString).deletingPathExtension
+        }
+        let name = DownloadItem.sanitizedFileName(base)
+        let (dir, final) = resolvedDestination(fileName: name + ".mp4", urlString: url)
         var item = DownloadItem(urlString: url, fileName: final, destinationPath: (dir as NSString).appendingPathComponent(final), kind: .video)
         item.headers = headers
         items.insert(item, at: 0)
@@ -622,6 +751,36 @@ final class QueueManager: ObservableObject {
         items[idx].fileName = candidate
         items[idx].destinationPath = (dir as NSString).appendingPathComponent(candidate)
         save()
+    }
+
+    /// Tambah file Metalink (`.metalink`/`.meta4`): satu item per entri
+    /// `<file>`, dengan URL cadangan sebagai mirror yang dicoba aria2.
+    @discardableResult
+    func addMetalinkFile(_ fileURL: URL) -> [DownloadItem] {
+        cancelPendingShutdown()
+        guard let data = try? Data(contentsOf: fileURL) else { return [] }
+        let entries = MetalinkParser.parse(data)
+        guard !entries.isEmpty else {
+            Logger.log("Metalink kosong/tidak valid: \(fileURL.lastPathComponent)")
+            return []
+        }
+        var created: [DownloadItem] = []
+        for entry in entries {
+            guard let primary = entry.urls.first else { continue }
+            let rawName = entry.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? DownloadItem.fileNameFrom(urlString: primary) : entry.name
+            let (dir, final) = resolvedDestination(fileName: DownloadItem.sanitizedFileName(rawName),
+                                                  urlString: primary)
+            var item = DownloadItem(urlString: primary, fileName: final,
+                                    destinationPath: (dir as NSString).appendingPathComponent(final), kind: .http)
+            item.mirrorURLs = Array(entry.urls.dropFirst())
+            if let size = entry.size, size > 0 { item.totalBytes = size }
+            items.insert(item, at: 0)
+            created.append(item)
+        }
+        save()
+        launchNextIfNeeded()
+        return created
     }
 
     func addMagnet(_ uri: String) -> DownloadItem {
@@ -778,8 +937,53 @@ final class QueueManager: ObservableObject {
     private struct ProbeInfo {
         var fileName: String?
         var totalBytes: Int64 = 0
+        var etag: String?
+        var lastModified: String?
+        var acceptsRanges: Bool?
+        var certificateWarning: String?
     }
     private var probeTasks: [UUID: Task<ProbeInfo, Never>] = [:]
+
+    /// Menangkap kegagalan evaluasi sertifikat TLS saat probe metadata.
+    /// URLSession tetap menolak koneksi (default handling), tapi alasannya
+    /// bisa kita tampilkan ke pengguna, bukan hanya "error jaringan".
+    private final class TrustWarningDelegate: NSObject, URLSessionDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: String?
+        var warning: String? { lock.lock(); defer { lock.unlock() }; return stored }
+
+        func urlSession(_ session: URLSession,
+                        didReceive challenge: URLAuthenticationChallenge,
+                        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+            guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+                  let trust = challenge.protectionSpace.serverTrust else {
+                completionHandler(.performDefaultHandling, nil)
+                return
+            }
+            var error: CFError?
+            if SecTrustEvaluateWithError(trust, &error) {
+                completionHandler(.performDefaultHandling, nil)
+                return
+            }
+            let reason = error.map { CFErrorCopyDescription($0) as String }
+                ?? NSLocalizedString("err.cert", value: "Sertifikat server tidak tepercaya.", comment: "")
+            lock.lock(); stored = reason; lock.unlock()
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        }
+    }
+
+    /// Jalankan satu request probe dengan delegate yang mencatat masalah sertifikat.
+    private func probeRequest(_ request: URLRequest) async -> (Data, URLResponse?, String?) {
+        let delegate = TrustWarningDelegate()
+        let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        do {
+            let (data, response) = try await session.data(for: request)
+            return (data, response, delegate.warning)
+        } catch {
+            return (Data(), nil, delegate.warning)
+        }
+    }
 
     /// Batasi probe HEAD/GET metadata yang berjalan bersamaan. Menempel 200
     /// link dulu memicu 200 request serentak ke server yang sama.
@@ -844,16 +1048,12 @@ final class QueueManager: ObservableObject {
         head.httpMethod = "HEAD"
         head.timeoutInterval = 10
         for (k, v) in headers { head.setValue(v, forHTTPHeaderField: k) }
-        do {
-            let (_, resp) = try await URLSession.shared.data(for: head)
-            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                return ProbeInfo()
-            }
-            let info = probeInfoFromHeaders(http, fallbackURL: urlString)
-            if info.fileName != nil || info.totalBytes > 0 {
-                return info
-            }
-        } catch { /* lanjut ke fallback GET */ }
+        let headResult = await probeRequest(head)
+        if let http = headResult.1 as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+            var info = probeInfoFromHeaders(http, fallbackURL: urlString)
+            info.certificateWarning = headResult.2
+            if info.fileName != nil || info.totalBytes > 0 { return info }
+        }
         // Fallback: GET 1 byte pertama — hanya header responsnya yang dibaca.
         // `data(for:)` dipakai (bukan `bytes(for:)`) karena AsyncBytes harus
         // diiterasi; kalau tidak, task tidak dikonsumsi dan koneksi menggantung.
@@ -862,15 +1062,13 @@ final class QueueManager: ObservableObject {
         get.timeoutInterval = 10
         get.setValue("bytes=0-0", forHTTPHeaderField: "Range")
         for (k, v) in headers { get.setValue(v, forHTTPHeaderField: k) }
-        do {
-            let (_, resp) = try await URLSession.shared.data(for: get)
-            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                return ProbeInfo()
-            }
-            return probeInfoFromHeaders(http, fallbackURL: urlString)
-        } catch {
-            return ProbeInfo()
+        let getResult = await probeRequest(get)
+        guard let http = getResult.1 as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            return ProbeInfo(certificateWarning: getResult.2 ?? headResult.2)
         }
+        var info = probeInfoFromHeaders(http, fallbackURL: urlString)
+        info.certificateWarning = getResult.2 ?? headResult.2
+        return info
     }
 
     private func probeInfoFromHeaders(_ http: HTTPURLResponse, fallbackURL: String) -> ProbeInfo {
@@ -885,7 +1083,15 @@ final class QueueManager: ObservableObject {
         if let cd = http.value(forHTTPHeaderField: "Content-Disposition") {
             name = QueueManager.filenameFromContentDisposition(cd)
         }
-        return ProbeInfo(fileName: name, totalBytes: total)
+        // Server yang menjawab 206 jelas mendukung range; selain itu baca
+        // Accept-Ranges. Nilai nil = tidak diketahui (jangan memblokir resume).
+        let acceptRanges = http.value(forHTTPHeaderField: "Accept-Ranges")?.lowercased()
+        let accepts: Bool? = http.statusCode == 206 ? true
+            : acceptRanges.map { $0.contains("bytes") }
+        return ProbeInfo(fileName: name, totalBytes: total,
+                         etag: http.value(forHTTPHeaderField: "ETag"),
+                         lastModified: http.value(forHTTPHeaderField: "Last-Modified"),
+                         acceptsRanges: accepts)
     }
 
     /// Terapkan hasil probe ke item (rename hanya sebelum diluncurkan agar
@@ -897,7 +1103,7 @@ final class QueueManager: ObservableObject {
             let templated = Self.renderedFileName(
                 template: settings.filenameTemplate, base: name,
                 urlString: items[idx].urlString) ?? name
-            let (dir, final) = resolvedDestination(fileName: templated)
+            let (dir, final) = resolvedDestination(fileName: templated, urlString: items[idx].urlString)
             items[idx].fileName = final
             items[idx].destinationPath = (dir as NSString).appendingPathComponent(final)
             changed = true
@@ -906,7 +1112,55 @@ final class QueueManager: ObservableObject {
             items[idx].totalBytes = info.totalBytes
             changed = true
         }
+        // Jangan timpa validator lama saat ada data parsial: nilai lama justru
+        // yang dipakai untuk memastikan resume tidak mencampur versi file.
+        if !Self.hasPartialData(for: items[idx]) {
+            if let etag = info.etag, items[idx].remoteETag != etag {
+                items[idx].remoteETag = etag
+                changed = true
+            }
+            if let modified = info.lastModified, items[idx].remoteLastModified != modified {
+                items[idx].remoteLastModified = modified
+                changed = true
+            }
+        }
+        if let ranges = info.acceptsRanges, items[idx].acceptsRanges != ranges {
+            items[idx].acceptsRanges = ranges
+            changed = true
+        }
+        if let warning = info.certificateWarning, items[idx].securityWarning != warning {
+            items[idx].securityWarning = warning
+            changed = true
+        }
+        if let name = info.fileName, let warning = deceptiveFileNameWarning(name) {
+            let text = warning == "bidi"
+                ? NSLocalizedString("warn.bidi", value: "Nama file memakai karakter kontrol dua arah yang bisa menyamarkan ekstensi.", comment: "")
+                : String(format: NSLocalizedString("warn.doubleExt", value: "Nama file punya ekstensi ganda yang mencurigakan (%@). Periksa sebelum membuka.", comment: ""), warning)
+            if items[idx].securityWarning != text {
+                items[idx].securityWarning = text
+                changed = true
+            }
+        }
         if changed { save() }
+    }
+
+    /// Apakah item sudah punya data parsial di disk (untuk validasi resume).
+    nonisolated static func hasPartialData(for item: DownloadItem) -> Bool {
+        if item.downloadedBytes > 0 { return true }
+        let fm = FileManager.default
+        return fm.fileExists(atPath: item.destinationPath + ".aria2")
+            || fm.fileExists(atPath: item.destinationPath + ".part")
+    }
+
+    /// Buang data parsial agar unduhan berikutnya benar-benar mulai dari nol.
+    /// Diperlukan saat server mengubah file: menyisakan file lama akan membuat
+    /// aria2 menyambung byte dari versi yang berbeda.
+    nonisolated static func removePartialData(for item: DownloadItem) {
+        let fm = FileManager.default
+        for suffix in ["", ".aria2", ".part"] {
+            let path = item.destinationPath + suffix
+            if fm.fileExists(atPath: path) { try? fm.removeItem(atPath: path) }
+        }
     }
 
     // MARK: - Kontrol
@@ -1150,7 +1404,36 @@ final class QueueManager: ObservableObject {
         if settings.autoOpenCompleted {
             DispatchQueue.main.async { NSWorkspace.shared.open(final) }
         }
+        applyPostCompletionExtras(final)
         return final
+    }
+
+    /// Aksi pasca-selesai tambahan: tag Finder dan jalankan Shortcut pilihan.
+    private func applyPostCompletionExtras(_ file: URL) {
+        if settings.applyFinderTags {
+            FinderTagging.apply(tags: FinderTagging.tags(for: file.lastPathComponent), to: file)
+        }
+        runPostCompletionShortcut(file)
+    }
+
+    /// Jalankan Shortcut (`shortcuts run <nama> -i <file>`) di latar belakang.
+    /// Nama berasal dari pengguna dan diteruskan sebagai argumen proses,
+    /// bukan lewat shell, jadi tidak ada injeksi perintah.
+    private func runPostCompletionShortcut(_ file: URL) {
+        let name = settings.postRunShortcut.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        let path = file.path
+        DispatchQueue.global(qos: .utility).async {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
+            process.arguments = ["run", name, "-i", path]
+            do {
+                try process.run()
+                Logger.log("Shortcut '\(name)' dijalankan")
+            } catch {
+                Logger.log("Shortcut '\(name)' gagal: \(error.localizedDescription)")
+            }
+        }
     }
 
     /// Kompatibilitas: panggil tanpa id item (hanya ekstrak, tanpa update UI).
@@ -1241,7 +1524,7 @@ final class QueueManager: ObservableObject {
         if !aria2Ready, items.contains(where: { $0.status == .queued && needsAria2($0.kind) }) {
             Task { await start() }
         }
-        let maxC = max(1, settings.maxConcurrentDownloads)
+        let maxC = effectiveMaxConcurrentDownloads
         while runningCount < maxC {
             // Prioritas lebih dulu, lalu yang paling lama menunggu.
             // Item terjadwal baru dipilih setelah waktunya tiba.
@@ -1256,6 +1539,46 @@ final class QueueManager: ObservableObject {
                 return a.createdAt < b.createdAt
             }) else { break }
             launch(items[idx])
+        }
+    }
+
+    // MARK: - Perbarui link kedaluwarsa
+
+    /// Item yang sedang diperbarui link-nya (sheet di UI). nil = sheet tertutup.
+    @Published var linkRefreshTarget: DownloadItem?
+
+    func beginLinkRefresh(_ item: DownloadItem) { linkRefreshTarget = item }
+    func cancelLinkRefresh() { linkRefreshTarget = nil }
+
+    /// Ganti URL item tanpa membuang data parsial. Validasi ETag/Last-Modified
+    /// saat peluncuran berikutnya memastikan URL baru menunjuk file yang sama;
+    /// kalau berbeda, unduhan dimulai ulang alih-alih mencampur dua versi.
+    func refreshLink(_ item: DownloadItem, newURL: String) {
+        defer { linkRefreshTarget = nil }
+        guard let url = try? validatedHTTPURLString(newURL),
+              let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
+        let oldGID = items[idx].engineId
+        // Cookie/Authorization milik host lama tidak boleh ikut ke host baru.
+        let oldHost = URL(string: items[idx].urlString)?.host?.lowercased()
+        let newHost = URL(string: url)?.host?.lowercased()
+        if oldHost != newHost {
+            items[idx].headers = [:]
+            items[idx].hasStoredSecrets = false
+            KeychainStore.deleteItemHeaders(for: items[idx].id)
+            Logger.log("link pindah host: header per-item dibuang")
+        }
+        items[idx].urlString = url
+        items[idx].engineId = nil
+        items[idx].errorMessage = nil
+        items[idx].status = .paused
+        // acceptsRanges milik URL lama tidak berlaku; probe ulang saat launch.
+        items[idx].acceptsRanges = nil
+        let updated = items[idx]
+        save()
+        Logger.log("link diperbarui: \(updated.fileName)")
+        Task { @MainActor in
+            if let oldGID { try? await self.aria2.cancel(engineId: oldGID) }
+            self.resume(updated)
         }
     }
 
@@ -1417,21 +1740,61 @@ final class QueueManager: ObservableObject {
                 self.probeTasks.removeValue(forKey: item.id)
             }
         }
-        guard let fresh = mainRun({ self.items.first(where: { $0.id == item.id }) }) else {
+        guard var fresh = mainRun({ self.items.first(where: { $0.id == item.id }) }) else {
             _ = mainRun { self.probeTasks.removeValue(forKey: item.id) }
             return
         }
         let dir = (fresh.destinationPath as NSString).deletingLastPathComponent
-        if !hasEnoughDiskSpace(available: availableDiskSpace(atPath: dir), required: fresh.totalBytes) {
+        // Folder kategori/domain mungkin belum ada.
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+
+        // Validasi resume: bila sudah ada data parsial, cek ETag/Last-Modified
+        // server. File yang berubah versi tidak boleh disambung (hasil campur).
+        if Self.hasPartialData(for: fresh), settings.validateResume {
+            let headers = effectiveHeaders(for: fresh)
+            let info = await probeHEADInfo(urlString: fresh.urlString, headers: headers)
+            let decision = resumeDecision(
+                storedETag: fresh.remoteETag, storedLastModified: fresh.remoteLastModified,
+                newETag: info.etag, newLastModified: info.lastModified,
+                acceptsRanges: info.acceptsRanges, hasPartialData: true)
+            if case .restart(let reason) = decision {
+                Self.removePartialData(for: fresh)
+                fresh.downloadedBytes = 0
+                Logger.log("resume dibatalkan (\(reason)): \(fresh.fileName)")
+            }
+            mainRun {
+                guard let idx = self.items.firstIndex(where: { $0.id == item.id }) else { return }
+                if case .restart(let reason) = decision {
+                    self.items[idx].downloadedBytes = 0
+                    self.items[idx].phaseDescription = String(
+                        format: NSLocalizedString("resume.restart",
+                        value: "File di server berubah (%@) — diunduh ulang dari awal.", comment: ""), reason)
+                }
+                if let etag = info.etag { self.items[idx].remoteETag = etag }
+                if let modified = info.lastModified { self.items[idx].remoteLastModified = modified }
+                if let ranges = info.acceptsRanges { self.items[idx].acceptsRanges = ranges }
+                if let warning = info.certificateWarning { self.items[idx].securityWarning = warning }
+                self.save()
+            }
+        }
+
+        let remaining = max(0, fresh.totalBytes - fresh.downloadedBytes)
+        if !hasEnoughDiskSpace(available: availableDiskSpace(atPath: dir), required: remaining) {
             throw EngineError.userFriendly(NSLocalizedString("err.diskfull", value: "Disk penuh. Bebaskan ruang lalu coba lagi.", comment: ""))
         }
+        // Segmentasi dinamis: file kecil tidak perlu 16 koneksi; server tanpa
+        // dukungan Range otomatis jatuh ke satu koneksi.
+        let requestedSegments = fresh.acceptsRanges == false ? 1 : settings.segmentsPerDownload
+        let tuning = dynamicSegmentation(totalBytes: fresh.totalBytes, requested: requestedSegments)
         let gid = try await aria2.add(
             urlString: fresh.urlString,
             fileName: (fresh.destinationPath as NSString).lastPathComponent,
             destinationDirectory: dir,
-            segments: settings.segmentsPerDownload,
+            segments: tuning.segments,
             headers: effectiveHeaders(for: fresh),
-            checksum: ExpectedChecksum.parse(fresh.expectedChecksum)
+            checksum: ExpectedChecksum.parse(fresh.expectedChecksum),
+            minSplitSize: tuning.minSplitSize,
+            mirrors: fresh.mirrorURLs
         )
         mainRun {
             if let idx = self.items.firstIndex(where: { $0.id == item.id }) {
@@ -1502,6 +1865,7 @@ final class QueueManager: ObservableObject {
         }
         let subtitleLangs = item.mediaOptions?.subtitleLangs ?? settings.defaultSubtitleLangs
         let dir = (item.destinationPath as NSString).deletingLastPathComponent
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         defer { mediaProcesses.removeValue(forKey: item.id) }
         // URL yang sama bisa ada lebih dari sekali di antrean. Nama hasil media
         // ditentukan yt-dlp dari judul, jadi dua proses akan menulis `.part` yang
@@ -1814,10 +2178,11 @@ final class QueueManager: ObservableObject {
     /// Jadwalkan matikan komputer 60 detik lagi bila syarat terpenuhi.
     /// Idempoten: hanya satu jadwal aktif. Batal otomatis via cancelPendingShutdown().
     func maybeScheduleShutdown() {
-        guard settings.shutdownWhenDone, shutdownTask == nil else { return }
+        guard settings.shutdownWhenDone || settings.sleepWhenDone, shutdownTask == nil else { return }
         guard QueueManager.shouldShutdown(items: items) else { return }
-        Logger.log("shutdown terjadwal 60 dtk")
-        NotificationService.shared.notifyShutdownCountdown()
+        let sleeping = !settings.shutdownWhenDone && settings.sleepWhenDone
+        Logger.log(sleeping ? "tidur terjadwal 60 dtk" : "shutdown terjadwal 60 dtk")
+        NotificationService.shared.notifyShutdownCountdown(sleeping: sleeping)
         shutdownTask = Task {
             try? await Task.sleep(nanoseconds: 60_000_000_000)
             guard !Task.isCancelled else { return }
@@ -1835,9 +2200,10 @@ final class QueueManager: ObservableObject {
 
     private func executeShutdown() {
         shutdownTask = nil
-        guard settings.shutdownWhenDone,
+        guard settings.shutdownWhenDone || settings.sleepWhenDone,
               QueueManager.shouldShutdown(items: items) else { return }
-        Logger.log("shutdown dieksekusi")
+        let command = settings.shutdownWhenDone ? "shut down" : "sleep"
+        Logger.log("aksi daya dieksekusi: \(command)")
         // `osascript` bisa menggantung (dialog izin Aksesibilitas). Menunggunya
         // di MainActor membekukan seluruh UI, jadi jalankan di luar main.
         Task.detached(priority: .userInitiated) {
@@ -1845,7 +2211,7 @@ final class QueueManager: ObservableObject {
             do {
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-                proc.arguments = ["-e", "tell application \"System Events\" to shut down"]
+                proc.arguments = ["-e", "tell application \"System Events\" to \(command)"]
                 try proc.run()
                 proc.waitUntilExit()
                 failed = proc.terminationStatus != 0
@@ -2078,6 +2444,8 @@ final class QueueManager: ObservableObject {
 
     /// Pindahkan salinan item selesai ke arsip riwayat (maks 500 entri).
     private func archiveToHistory(_ item: DownloadItem) {
+        // Mode privat: jangan tinggalkan jejak riwayat.
+        guard !settings.incognitoMode else { return }
         guard !history.contains(where: { $0.id == item.id }) else { return }
         history.insert(item, at: 0)
         if history.count > 500 { history.removeLast(history.count - 500) }

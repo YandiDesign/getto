@@ -125,6 +125,13 @@ struct DownloadListView: View {
                 onCancel: { queue.cancelTorrentSelection() }
             )
         }
+        .sheet(item: $queue.linkRefreshTarget) { item in
+            LinkRefreshSheet(
+                item: item,
+                onDone: { queue.refreshLink(item, newURL: $0) },
+                onCancel: { queue.cancelLinkRefresh() }
+            )
+        }
     }
 
     // MARK: - Potongan body (dipisah agar type-checker tidak timeout)
@@ -1307,6 +1314,11 @@ struct CardMenuButton: View, Equatable {
 
     @ViewBuilder
     private var menuRows: some View {
+        menuRow("info.circle", NSLocalizedString("menu.info", value: "Info File", comment: "")) {
+            dismissThen {
+                NotificationCenter.default.post(name: .gettoShowInfo, object: model.id)
+            }
+        }
         if model.status == .downloading || model.status == .queued {
             menuRow("pause.fill", NSLocalizedString("menu.pause", value: "Pause", comment: "")) {
                 dismissThen { actions.pause(model.id) }
@@ -1318,6 +1330,11 @@ struct CardMenuButton: View, Equatable {
             }
             menuRow("arrow.clockwise", NSLocalizedString("menu.retry", value: "Unduh Ulang", comment: "")) {
                 dismissThen { actions.retry(model.id) }
+            }
+        }
+        if model.kind != .torrent, model.status == .failed || model.status == .paused {
+            menuRow("arrow.triangle.2.circlepath", NSLocalizedString("menu.refreshLink", value: "Perbarui Link…", comment: "")) {
+                dismissThen { actions.refreshLink(model.id) }
             }
         }
         menuRow("link", NSLocalizedString("menu.copyLink", value: "Salin Link", comment: "")) {
@@ -1377,12 +1394,18 @@ struct DownloadContextMenuItems: View {
     var onRequestDelete: (DownloadRowModel) -> Void
 
     var body: some View {
+        Button(NSLocalizedString("menu.info", value: "Info File", comment: "")) {
+            NotificationCenter.default.post(name: .gettoShowInfo, object: model.id)
+        }
         if model.status == .downloading || model.status == .queued || model.status == .seeding {
             Button(NSLocalizedString("menu.pause", value: "Pause", comment: "")) { actions.pause(model.id) }
         }
         if model.status == .paused || model.status == .failed {
             Button(NSLocalizedString("menu.resume", value: "Resume", comment: "")) { actions.resume(model.id) }
             Button(NSLocalizedString("menu.retry", value: "Unduh Ulang", comment: "")) { actions.retry(model.id) }
+        }
+        if model.kind != .torrent, model.status == .failed || model.status == .paused {
+            Button(NSLocalizedString("menu.refreshLink", value: "Perbarui Link…", comment: "")) { actions.refreshLink(model.id) }
         }
         Button(NSLocalizedString("menu.copyLink", value: "Salin Link", comment: "")) { actions.copyLink(model.id) }
         if model.status == .queued || model.status == .paused || model.status == .downloading {
@@ -1724,6 +1747,10 @@ final class DownloadRowActions {
         }
     }
 
+    func refreshLink(_ id: UUID) {
+        act { if let item = self.resolved(id) { self.queue.beginLinkRefresh(item) } }
+    }
+
     func quickLook(_ id: UUID) {
         act {
             guard let item = self.resolved(id) else { return }
@@ -1744,5 +1771,65 @@ final class DownloadRowActions {
             NSWorkspace.shared.selectFile(item.destinationPath,
                                           inFileViewerRootedAtPath: (item.destinationPath as NSString).deletingLastPathComponent)
         }
+    }
+}
+
+// MARK: - Perbarui link kedaluwarsa
+
+/// Sheet kecil untuk menempel URL baru pada item yang sudah punya data parsial.
+/// Getto mempertahankan byte yang sudah terunduh lalu memvalidasi ETag/
+/// Last-Modified saat melanjutkan, jadi file tidak tercampur versi.
+struct LinkRefreshSheet: View {
+    let item: DownloadItem
+    let onDone: (String) -> Void
+    let onCancel: () -> Void
+
+    @State private var urlText: String
+
+    init(item: DownloadItem, onDone: @escaping (String) -> Void, onCancel: @escaping () -> Void) {
+        self.item = item
+        self.onDone = onDone
+        self.onCancel = onCancel
+        _urlText = State(initialValue: item.urlString)
+    }
+
+    private var isValid: Bool {
+        let trimmed = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let comps = URLComponents(string: trimmed),
+              let scheme = comps.scheme?.lowercased(), comps.host != nil else { return false }
+        return supportedDownloadSchemes.contains(scheme)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(NSLocalizedString("refresh.title", value: "Perbarui Link", comment: ""))
+                .font(.headline)
+            Text(NSLocalizedString("refresh.note",
+                value: "Tempel link baru (mis. link bertanda tangan yang belum kedaluwarsa). Data yang sudah terunduh tetap dipakai; Getto memvalidasi ETag/Last-Modified agar tidak mencampur versi file.",
+                comment: ""))
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            TextField("URL", text: $urlText)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(.body, design: .monospaced))
+                .onSubmit { if isValid { onDone(urlText.trimmingCharacters(in: .whitespacesAndNewlines)) } }
+            HStack {
+                Spacer()
+                Button(NSLocalizedString("common.cancel", value: "Batal", comment: ""), role: .cancel) {
+                    onCancel()
+                }
+                .keyboardShortcut(.cancelAction)
+                .noFocusRing()
+                Button(NSLocalizedString("refresh.apply", value: "Perbarui", comment: "")) {
+                    onDone(urlText.trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!isValid)
+                .noFocusRing()
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 340, idealWidth: 380)
     }
 }

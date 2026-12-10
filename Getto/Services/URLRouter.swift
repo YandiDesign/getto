@@ -16,7 +16,7 @@ enum URLRouter {
     nonisolated static func isAllowedIncomingURL(_ raw: String) -> Bool {
         guard let comps = URLComponents(string: raw),
               let scheme = comps.scheme?.lowercased(),
-              ["http", "https", "ftp"].contains(scheme),
+              supportedDownloadSchemes.contains(scheme),
               let host = comps.host, !host.isEmpty,
               comps.url != nil,
               !raw.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else { return false }
@@ -48,6 +48,8 @@ enum URLRouter {
                     return
                 }
                 QueueManager.shared.addTorrentFile(url)
+            } else if ["metalink", "meta4"].contains(url.pathExtension.lowercased()) {
+                QueueManager.shared.addMetalinkFile(url)
             } else if url.isFileURL {
                 // File lain yang di-drop: perlakukan sebagai teks URL/path.
                 QueueManager.shared.addLinks(url.absoluteString)

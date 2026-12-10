@@ -11,8 +11,20 @@ terunduh**, dengan tampilan dan perilaku khas aplikasi bawaan Apple.
 
 ---
 
-## Pembaruan terbaru (Sprint 0–4)
+## Pembaruan terbaru (Sprint 0–5)
 
+- **Sprint 5 (keamanan & pemulihan):** validasi resume **ETag/Last-Modified**
+  (file tidak tercampur versi), **Perbarui Link** untuk URL kedaluwarsa tanpa
+  mengulang dari nol, pemulihan setelah **tidur/bangun** dan ganti jaringan,
+  **segmentasi dinamis** (fallback satu koneksi bila server tanpa Range),
+  **SFTP**, **Metalink mirror** (`.metalink`/`.meta4`), cek ruang disk
+  yang sudah ada kini memakai sisa byte, **quarantine Gatekeeper** dipertahankan
+  saat ekstraksi, peringatan **sertifikat bermasalah** dan **ekstensi ganda /
+  karakter bidi** yang menipu, **tag Finder**, **mode privat**, **hemat daya**
+  (baterai/Low Power Mode/hotspot), deteksi **HLS/DASH** (tanpa DRM) diarahkan
+  ke yt-dlp, aksi **Shortcut** setelah selesai, dan **aturan folder per domain**.
+  Ekstensi kini tahan dimuat di Safari (API yang tidak ada dijaga); skrip
+  `scripts/build-safari-extension.mjs` menyiapkan bundel Safari.
 - **Keandalan:** header HTTP di-kanonicalisasi (cookie/auth tidak lagi dobel),
   retry tidak menyisakan gid aria2 lama, torrent `seeding` pulih setelah restart,
   yt-dlp punya watchdog (idle 180 s / maks 6 jam), aria2 memakai port bebas dari
@@ -68,7 +80,7 @@ terunduh**, dengan tampilan dan perilaku khas aplikasi bawaan Apple.
 
 ## Daftar Isi
 
-- [Pembaruan terbaru](#pembaruan-terbaru-sprint-04)
+- [Pembaruan terbaru](#pembaruan-terbaru-sprint-05)
 - [Tangkapan layar](#tangkapan-layar)
 - [Fitur utama](#fitur-utama)
 - [Cara memakai](#cara-memakai)
@@ -85,12 +97,21 @@ terunduh**, dengan tampilan dan perilaku khas aplikasi bawaan Apple.
 
 ## Fitur utama
 
-### 1. Download file langsung (HTTP/HTTPS/FTP)
+### 1. Download file langsung (HTTP/HTTPS/FTP/SFTP)
 - Tempel satu atau banyak link sekaligus (satu link per baris).
 - Nama file, ukuran, dan tipe dideteksi otomatis dari server sebelum mulai.
-- **Multi-koneksi** per file (default 8 segmen, bisa 1–16) agar cepat.
+- **Multi-koneksi** per file (default 8 segmen, bisa 1–16) agar cepat, dengan
+  **segmentasi dinamis** — file kecil memakai lebih sedikit koneksi, dan server
+  yang tidak mendukung Range otomatis diunduh dengan satu koneksi.
 - **Pause, resume, retry**, dan unduhan lanjut otomatis setelah aplikasi
-  ditutup/dibuka lagi.
+  ditutup/dibuka lagi, setelah komputer tidur, atau saat jaringan berganti.
+- **Validasi resume (ETag/Last-Modified):** bila isi file di server berubah,
+  unduhan dimulai ulang alih-alih menyambung byte dari dua versi berbeda.
+- **Perbarui Link…**: ganti URL yang kedaluwarsa (link bertanda tangan) tanpa
+  kehilangan data yang sudah terunduh; validator dipakai untuk memastikan file
+  yang sama. Header per-item dibuang bila host berubah agar cookie tidak bocor.
+- **Metalink / mirror:** buka `.metalink`/`.meta4`; setiap `<file>` menjadi
+  item dengan URL cadangan yang dicoba aria2.
 - **Antrean** dengan batas unduhan bersamaan + batas kecepatan global opsional.
 - Dukungan header kustom, cookie, dan basic auth (bagian *Lanjutan*) untuk
   link yang butuh login.
@@ -136,11 +157,11 @@ terunduh**, dengan tampilan dan perilaku khas aplikasi bawaan Apple.
 - Berlaku langsung tanpa restart unduhan (video dilanjutkan otomatis dari
   `.part`).
 
-### 5. Matikan komputer otomatis
-- Pengaturan → Umum → **"Matikan komputer saat semua unduhan selesai"**,
-  atau tombol power ⏻ di toolbar.
-- Komputer dimatikan **60 detik** setelah semua unduhan selesai/gagal,
-  didahului notifikasi. Menambah unduhan baru membatalkan jadwal.
+### 5. Matikan / tidurkan komputer otomatis
+- Pengaturan → Umum → **"Matikan komputer saat semua unduhan selesai"** atau
+  **"Tidurkan komputer…"**, atau tombol power ⏻ di toolbar.
+- Komputer dimatikan/ditidurkan **60 detik** setelah semua unduhan
+  selesai/gagal, didahului notifikasi. Menambah unduhan baru membatalkan jadwal.
 - Butuh izin **Aksesibilitas** sekali
   (Pengaturan Sistem → Privasi & Keamanan → Aksesibilitas).
 
@@ -181,8 +202,14 @@ terunduh**, dengan tampilan dan perilaku khas aplikasi bawaan Apple.
   aria2 gagal dinyalakan. Jika mesin tetap gagal, banner di daftar memberi
   tombol *Coba Lagi* — unduhan tidak lagi diam tanpa penjelasan.
 - **Verifikasi checksum** (MD5/SHA-256) pada kolom Lanjutan sheet Tambah.
-- **Aksi pasca unduhan** opsional: buka file, ekstrak arsip (zip/tar), dan rapikan
-  ke folder per kategori.
+- **Aksi pasca unduhan** opsional: buka file, ekstrak arsip (zip/tar), rapikan
+  ke folder per kategori, dan **jalankan Shortcut** pilihan.
+- **Aturan folder per domain** (`youtube.com=Video`, satu per baris) di
+  Pengaturan → Unduhan; subdomain ikut cocok dengan domain induknya.
+- **Tag Finder** (kategori + "Getto") pada file selesai dan **mode privat**
+  yang tidak menulis Riwayat.
+- **Hemat daya otomatis:** unduhan bersamaan dibatasi menjadi 1 saat memakai
+  baterai, Low Power Mode, atau tethering/hotspot.
 - **Template nama file** dengan placeholder `{filename}`, `{title}`, `{site}`,
   `{date}`, `{quality}`, `{id}` (Pengaturan → Lanjutan).
 
@@ -195,6 +222,14 @@ terunduh**, dengan tampilan dan perilaku khas aplikasi bawaan Apple.
 - **Firefox** didukung lewat ID `moz-extension://` (`browser_specific_settings`
   / `getto@getto.app`); native host Firefox turut dipasang saat **Pasang
   integrasi**.
+- **Edge / Chromium lain** memakai ekstensi dan native host yang sama (manifest
+  ditulis ke folder Edge, Brave, Chromium, Arc).
+- **Safari** (16.4+, Web Extension MV3): jalankan
+  `node scripts/build-safari-extension.mjs`, lalu konversi bundelnya dengan
+  `safari-web-extension-converter` (perintah lengkap dicetak skrip). Safari
+  tidak menyediakan native messaging untuk Web Extension, jadi pengiriman
+  memakai HTTP lokal atau skema `getto://`; API yang tidak ada (downloads,
+  notifications, commands) dijaga agar ekstensi tetap termuat.
 
 ---
 
@@ -230,8 +265,8 @@ terunduh**, dengan tampilan dan perilaku khas aplikasi bawaan Apple.
 
 | Tab | Isi |
 |---|---|
-| Umum | Folder unduhan, tampilan, **bahasa**, notifikasi selesai/gagal, aksi pasca unduhan (buka/ekstrak/rapikan), **shutdown otomatis**, **jalankan saat login** (`SMAppService`), catatan privasi. |
-| Unduhan | Unduhan bersamaan, segmen per file, batas kecepatan global (bisa dioverride per item), **bandwidth scheduler per jam**, retry otomatis, jadwal mulai, perilaku duplikat. |
+| Umum | Folder unduhan, tampilan, **bahasa**, notifikasi selesai/gagal, aksi pasca unduhan (buka/ekstrak/rapikan/**Shortcut**), **tag Finder**, **mode privat**, **shutdown/tidur otomatis**, **jalankan saat login** (`SMAppService`), catatan privasi. |
+| Unduhan | Unduhan bersamaan, segmen per file, batas kecepatan global (bisa dioverride per item), **bandwidth scheduler per jam**, retry otomatis, **validasi resume ETag**, **hemat daya otomatis**, jadwal mulai, **aturan folder per domain**, perilaku duplikat. |
 | Video | Kualitas/format/codec/audio default, audio saja, **ID video di nama file (opsional)**, perbarui yt-dlp. |
 | Torrent | Port, batas unduh/unggah, DHT, PEX, enkripsi, rasio seeding, handler magnet/`.torrent`. |
 | Jaringan | Cookie, username/password basic auth, **proxy HTTP/SOCKS**. |
@@ -471,13 +506,15 @@ scripts/          # fetch-binaries.sh, build.sh, make-dmg.sh, notarize.sh
   dalam file mode `0600` yang di-*lock* lintas-proses (`flock`) dan selalu
   di-`fchmod` saat dibaca (bisa dirotasi lewat `/rotate-token`). Log otomatis
   **diredaksi** (query URL, userinfo, cookie ganda, dan header sensitif).
-- Unit test: **58 test** di `GettoTests/GettoCoreTests.swift` (48) dan
+- Unit test: **68 test** di `GettoTests/GettoCoreTests.swift` (58) dan
   `GettoSecurityTests.swift` (10) memakai `@testable import Getto`, mencakup
   sanitasi/kanonicalisasi header, redaksi log (cookie ganda & userinfo URL),
   normalisasi Google Drive, checksum (termasuk penolakan hex pendek), bandwidth
   scheduler (lintas tengah malam), validasi ID ekstensi, filter skema URL,
-  sanitasi riwayat dan nama file, status takeover, retry, dan template nama
-  file. Ekstensi memiliki **17 test Node** dengan mock `chrome.*` untuk
+  sanitasi riwayat dan nama file, status takeover, retry, template nama file,
+  keputusan resume ETag/Last-Modified, segmentasi dinamis, peringatan ekstensi
+  menipu/bidi, parser Metalink, aturan folder domain, tag Finder, dan
+  preservasi atribut quarantine. Ekstensi memiliki **17 test Node** dengan mock `chrome.*` untuk
   `sendToGetto`, payload `/add`, `srcUrl`, takeover 404, dan diagnosis.
   File sementara test dibuat di direktori unik di bawah
   `~/tmp/scratch/getto-tests/` dan dibersihkan setelah tiap test. Jalankan lewat
@@ -494,6 +531,13 @@ scripts/          # fetch-binaries.sh, build.sh, make-dmg.sh, notarize.sh
 
 ## Batasan yang diketahui
 
+- **HTTP/2 dan HTTP/3** belum didukung: mesin `aria2c` hanya berbicara
+  HTTP/1.1. Sebagian besar server tetap melayani 1.1, jadi unduhan tetap jalan.
+- **Safari** memerlukan Safari 16.4+ dan konversi bundel via Xcode
+  (`safari-web-extension-converter`); tanpa native messaging, pengiriman dari
+  Safari memakai HTTP lokal atau skema `getto://`.
+- **Widget, Share Extension, dan Focus filter** belum disertakan (butuh target
+  Xcode tambahan). Shortcuts/Spotlight dan URL scheme sudah tersedia.
 - Binary `aria2c` tidak punya rilis resmi static macOS; diambil dari
   conda-forge (atau build dari source — butuh clang).
 - Notarisasi Apple butuh akun Developer (opsional) — lihat bagian

@@ -908,8 +908,8 @@ async function resolveAsk(accepted, notificationId) {
   delete map[notificationId];
   await chrome.storage.local.set({ [PENDING_KEY]: map })
     .catch((e) => logEvent("storage-error", "simpan pending: " + String((e && e.message) || e)));
-  await chrome.notifications.clear(notificationId)
-    .catch((e) => logEvent("notification-error", String((e && e.message) || e)));
+  await chrome.notifications?.clear?.(notificationId)
+    ?.catch((e) => logEvent("notification-error", String((e && e.message) || e)));
   if (!accepted) {
     logEvent("takeover-skipped", pending.item.filename || pending.item.url);
     return;
@@ -918,13 +918,15 @@ async function resolveAsk(accepted, notificationId) {
   await handoffTakeover(pending.item, tabs[0]);
 }
 
-chrome.notifications.onButtonClicked.addListener((notificationId, index) => {
+// Safari Web Extension tidak menyediakan chrome.notifications. Daftarkan
+// listener hanya bila API-nya ada agar ekstensi tetap termuat.
+chrome.notifications?.onButtonClicked?.addListener((notificationId, index) => {
   resolveAsk(index === 0, notificationId);
 });
-chrome.notifications.onClicked.addListener((notificationId) => {
+chrome.notifications?.onClicked?.addListener((notificationId) => {
   resolveAsk(true, notificationId);
 });
-chrome.notifications.onClosed.addListener((notificationId) => {
+chrome.notifications?.onClosed?.addListener((notificationId) => {
   resolveAsk(false, notificationId);
 });
 
@@ -992,7 +994,7 @@ async function evaluateCandidate(id) {
   await handoffTakeover(item, tabs[0]);
 }
 
-chrome.downloads.onCreated.addListener(async (item) => {
+chrome.downloads?.onCreated?.addListener(async (item) => {
   try {
     const cfg = await chrome.storage.sync.get({ takeover: true, gettoEnabled: true, minBytes: TAKEOVER_MIN_BYTES })
       .catch(() => ({ takeover: true, gettoEnabled: true, minBytes: TAKEOVER_MIN_BYTES }));
@@ -1020,7 +1022,7 @@ chrome.downloads.onCreated.addListener(async (item) => {
 // onDeterminingFilename dipakai untuk melengkapi metadata kandidat lebih awal
 // (nama akhir sering baru tersedia di sini). Nama file tetap dikembalikan apa
 // adanya — perilaku download Chrome tidak diubah.
-chrome.downloads.onDeterminingFilename.addListener(async (item, suggest) => {
+chrome.downloads?.onDeterminingFilename?.addListener(async (item, suggest) => {
   try {
     if (item && item.id != null) {
       const entry = candidates.get(item.id);
@@ -1037,7 +1039,7 @@ chrome.downloads.onDeterminingFilename.addListener(async (item, suggest) => {
 });
 
 // Filter: hanya perubahan metadata yang relevan dengan keputusan takeover.
-chrome.downloads.onChanged.addListener((delta) => {
+chrome.downloads?.onChanged?.addListener((delta) => {
   if (!delta || delta.id == null) return;
   const entry = candidates.get(delta.id);
   if (!entry || entry.decided) return;
@@ -1056,7 +1058,7 @@ chrome.downloads.onChanged.addListener((delta) => {
 });
 
 // Shortcut keyboard: kirim halaman aktif tanpa membuka popup.
-chrome.commands.onCommand.addListener(async (command) => {
+chrome.commands?.onCommand?.addListener(async (command) => {
   if (command !== "send-page") return;
   const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
   const url = tabs[0]?.url || "";

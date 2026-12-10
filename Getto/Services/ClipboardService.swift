@@ -27,7 +27,7 @@ enum ClipboardService {
         let t = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if t.hasPrefix("magnet:?") { return true }
         guard let url = URL(string: s), let scheme = url.scheme?.lowercased() else { return false }
-        return ["http", "https", "ftp"].contains(scheme)
+        return supportedDownloadSchemes.contains(scheme)
     }
 
     /// Daftar host situs video. Perbandingan memakai host URL, bukan substring,

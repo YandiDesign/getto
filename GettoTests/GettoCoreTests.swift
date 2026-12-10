@@ -487,5 +487,153 @@ final class GettoCoreTests: XCTestCase {
         XCTAssertEqual(settings.maxConcurrentDownloads, 5)
         XCTAssertEqual(settings.segmentsPerDownload, 8)
         XCTAssertEqual(settings.downloadDirectory, AppSettings.default.downloadDirectory)
+        // Field baru juga toleran terhadap antrean/settings lama.
+        XCTAssertFalse(settings.incognitoMode)
+        XCTAssertTrue(settings.powerSaverEnabled)
+        XCTAssertTrue(settings.validateResume)
+    }
+
+    // MARK: - Resume, segmentasi & peringatan nama file
+
+    func testResumeDecision() {
+        XCTAssertEqual(resumeDecision(storedETag: "abc", storedLastModified: nil,
+                                      newETag: "abc", newLastModified: nil,
+                                      acceptsRanges: true, hasPartialData: true), .resume)
+        XCTAssertEqual(resumeDecision(storedETag: "abc", storedLastModified: nil,
+                                      newETag: "def", newLastModified: nil,
+                                      acceptsRanges: true, hasPartialData: true),
+                       .restart("ETag berubah"))
+        XCTAssertEqual(resumeDecision(storedETag: nil, storedLastModified: "Mon",
+                                      newETag: nil, newLastModified: "Tue",
+                                      acceptsRanges: true, hasPartialData: true),
+                       .restart("Last-Modified berubah"))
+        XCTAssertEqual(resumeDecision(storedETag: nil, storedLastModified: nil,
+                                      newETag: nil, newLastModified: nil,
+                                      acceptsRanges: true, hasPartialData: true), .unknown)
+        XCTAssertEqual(resumeDecision(storedETag: "a", storedLastModified: nil,
+                                      newETag: "b", newLastModified: nil,
+                                      acceptsRanges: false, hasPartialData: true),
+                       .restart("server tidak mendukung resume"))
+        // Tanpa data parsial tidak ada versi lama yang bisa tercampur.
+        XCTAssertEqual(resumeDecision(storedETag: "a", storedLastModified: nil,
+                                      newETag: "b", newLastModified: nil,
+                                      acceptsRanges: true, hasPartialData: false), .resume)
+    }
+
+    func testNormalizedETag() {
+        XCTAssertEqual(normalizedETag("W/\"abc\""), "abc")
+        XCTAssertEqual(normalizedETag("\"abc\""), "abc")
+        XCTAssertNil(normalizedETag("  "))
+        XCTAssertNil(normalizedETag(nil))
+    }
+
+    func testDynamicSegmentation() {
+        // File kecil tidak perlu banyak koneksi.
+        XCTAssertEqual(dynamicSegmentation(totalBytes: 1 << 20, requested: 8).segments, 1)
+        // File besar memakai semua segmen yang diminta, min-split = size/(segments*2).
+        let big = dynamicSegmentation(totalBytes: 100 << 20, requested: 8)
+        XCTAssertEqual(big.segments, 8)
+        XCTAssertEqual(big.minSplitSize, Int64(100 << 20) / 16)
+        // Ukuran tidak diketahui → tetap sesuai permintaan.
+        XCTAssertEqual(dynamicSegmentation(totalBytes: 0, requested: 4).segments, 4)
+        // min-split mengikuti ukuran/segmen, minimal 1 MiB.
+        XCTAssertEqual(dynamicSegmentation(totalBytes: 4 << 20, requested: 4).minSplitSize, 2 << 20)
+        XCTAssertEqual(dynamicSegmentation(totalBytes: 1 << 20, requested: 4).minSplitSize, 1 << 20)
+    }
+
+    func testDeceptiveFileNameWarning() {
+        XCTAssertNotNil(deceptiveFileNameWarning("invoice.pdf.exe"))
+        XCTAssertNotNil(deceptiveFileNameWarning("foto.jpg.app"))
+        XCTAssertNil(deceptiveFileNameWarning("archive.tar.gz"))
+        XCTAssertNil(deceptiveFileNameWarning("video.mp4"))
+        // RLO menyembunyikan ekstensi sebenarnya.
+        XCTAssertNotNil(deceptiveFileNameWarning("tagihan\u{202E}fdp.exe"))
+    }
+
+    func testSanitizedFileNameStripsBidi() {
+        let cleaned = DownloadItem.sanitizedFileName("tagihan\u{202E}fdp.exe")
+        XCTAssertFalse(DownloadItem.containsBidiControl(cleaned))
+        XCTAssertTrue(cleaned.hasSuffix(".exe"))
+    }
+
+    func testStreamingManifestDetection() {
+        XCTAssertTrue(isStreamingManifestURL("https://a.test/live/index.m3u8"))
+        XCTAssertTrue(isStreamingManifestURL("https://a.test/v.mpd?x=1"))
+        XCTAssertTrue(isStreamingManifestURL("https://a.test/play?format=m3u8"))
+        XCTAssertFalse(isStreamingManifestURL("https://a.test/file.mp4"))
+    }
+
+    func testFinderTagsByCategory() {
+        XCTAssertEqual(FinderTagging.tags(for: "film.mp4"),
+                       ["Getto", NSLocalizedString("cat.videos", value: "Video", comment: "")])
+        XCTAssertEqual(FinderTagging.tags(for: "lagu.mp3"),
+                       ["Getto", NSLocalizedString("cat.music", value: "Musik", comment: "")])
+        XCTAssertEqual(FinderTagging.tags(for: "tanpa-ekstensi"), ["Getto"])
+    }
+
+    func testDomainFolderRules() {
+        let rules = ["github.com": "Developer", "youtube.com": "Video", "contoh.id": "Lokal"]
+        XCTAssertEqual(QueueManager.domainFolder(for: "https://github.com/a/b", rules: rules), "Developer")
+        XCTAssertEqual(QueueManager.domainFolder(for: "https://www.github.com/a", rules: rules), "Developer")
+        XCTAssertEqual(QueueManager.domainFolder(for: "https://m.youtube.com/watch?v=1", rules: rules), "Video")
+        XCTAssertEqual(QueueManager.domainFolder(for: "https://sub.contoh.id/x", rules: rules), "Lokal")
+        XCTAssertNil(QueueManager.domainFolder(for: "https://lain.test/x", rules: rules))
+        XCTAssertNil(QueueManager.domainFolder(for: "magnet:?xt=urn:btih:abc", rules: rules))
+        // Folder tidak boleh keluar dari folder unduhan.
+        XCTAssertEqual(QueueManager.domainFolder(for: "https://a.test/x", rules: ["a.test": "../jahat"]),
+                       DownloadItem.sanitizedFileName("../jahat"))
+    }
+
+    func testMetalinkParserMirrors() {
+        let v4 = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <metalink xmlns="urn:ietf:params:xml:ns:metalink">
+          <file name="contoh.zip">
+            <size>12345</size>
+            <url priority="1">https://a.test/contoh.zip</url>
+            <url priority="2">https://b.test/contoh.zip</url>
+          </file>
+          <file name="kedua.iso">
+            <url>ftp://c.test/kedua.iso</url>
+          </file>
+        </metalink>
+        """
+        let entries = MetalinkParser.parse(Data(v4.utf8))
+        XCTAssertEqual(entries.count, 2)
+        XCTAssertEqual(entries[0].name, "contoh.zip")
+        XCTAssertEqual(entries[0].size, 12345)
+        XCTAssertEqual(entries[0].urls,
+                       ["https://a.test/contoh.zip", "https://b.test/contoh.zip"])
+        XCTAssertEqual(entries[1].urls, ["ftp://c.test/kedua.iso"])
+
+        // Format v3/meta4: <url> bersarang di dalam <resources>.
+        let v3 = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <metalink xmlns="http://www.metalinker.org/">
+          <files>
+            <file name="lama.dmg">
+              <resources>
+                <url type="https" preference="100">https://mirror.test/lama.dmg</url>
+              </resources>
+            </file>
+          </files>
+        </metalink>
+        """
+        let old = MetalinkParser.parse(Data(v3.utf8))
+        XCTAssertEqual(old.count, 1)
+        XCTAssertEqual(old[0].name, "lama.dmg")
+        XCTAssertEqual(old[0].urls, ["https://mirror.test/lama.dmg"])
+    }
+
+    func testQuarantineCopiedToExtractedEntries() throws {
+        let dir = try XCTUnwrap(testScratchDir)
+        let source = dir.appendingPathComponent("src.bin")
+        let dest = dir.appendingPathComponent("dest.bin")
+        try Data("x".utf8).write(to: source)
+        try Data("y".utf8).write(to: dest)
+        let flag = Data("0081;1234;Safari;".utf8)
+        XCTAssertTrue(ExtendedAttributes.set(ExtendedAttributes.quarantine, value: flag, at: source))
+        ExtendedAttributes.copyQuarantine(from: source, to: dest)
+        XCTAssertEqual(ExtendedAttributes.value(ExtendedAttributes.quarantine, at: dest), flag)
     }
 }

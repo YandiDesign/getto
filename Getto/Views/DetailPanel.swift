@@ -331,6 +331,18 @@ struct DetailPanel: View {
                         .padding(.vertical, 10)
                         .glassCard(radius: 12, showStroke: false)
                 }
+                if let warning = item.securityWarning, !warning.isEmpty {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.shield.fill")
+                        Text(warning)
+                    }
+                    .font(.subheadline)
+                    .foregroundColor(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .glassCard(radius: 12, showStroke: false)
+                }
 
                 // Aksi
                 VStack(spacing: 8) {
@@ -349,6 +361,11 @@ struct DetailPanel: View {
                     if item.status == .failed {
                         actionButton(icon: "arrow.clockwise", title: NSLocalizedString("common.retry", value: "Coba Lagi", comment: "")) {
                             queue.retry(item)
+                        }
+                    }
+                    if item.kind != .torrent, item.status == .failed || item.status == .paused {
+                        actionButton(icon: "arrow.triangle.2.circlepath", title: NSLocalizedString("menu.refreshLink", value: "Perbarui Link…", comment: "")) {
+                            queue.beginLinkRefresh(item)
                         }
                     }
                     if item.status == .downloading || item.status == .queued || item.status == .seeding {

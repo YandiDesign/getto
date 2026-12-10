@@ -26,6 +26,21 @@ struct AppSettings: Codable {
     var slowMode: Bool = false
     /// Matikan komputer 60 detik setelah semua unduhan selesai.
     var shutdownWhenDone: Bool = false
+    /// Tidurkan komputer 60 detik setelah semua unduhan selesai.
+    var sleepWhenDone: Bool = false
+    /// Nama Shortcut yang dijalankan setelah unduhan selesai (kosong = mati).
+    var postRunShortcut: String = ""
+    /// Mode privat: item selesai tidak diarsipkan ke Riwayat.
+    var incognitoMode: Bool = false
+    /// Beri tag Finder (kategori + "Getto") pada file selesai.
+    var applyFinderTags: Bool = false
+    /// Hemat daya otomatis saat baterai lemah / hotspot: kurangi unduhan bersamaan.
+    var powerSaverEnabled: Bool = true
+    /// Validasi ETag/Last-Modified sebelum melanjutkan file parsial.
+    var validateResume: Bool = true
+    /// Aturan folder per domain: host → nama subfolder di folder unduhan.
+    /// Contoh: `["github.com": "Developer", "youtube.com": "Video"]`.
+    var domainFolderRules: [String: String] = [:]
     /// Ambil cookie langsung dari browser untuk video (yt-dlp
     /// --cookies-from-browser). "" = mati. Cth: "chrome".
     /// Berguna untuk link yang ditempel manual (tanpa lewat ekstensi).
@@ -97,6 +112,13 @@ struct AppSettings: Codable {
         notifyFailed = try c.decodeIfPresent(Bool.self, forKey: .notifyFailed) ?? d.notifyFailed
         slowMode = try c.decodeIfPresent(Bool.self, forKey: .slowMode) ?? d.slowMode
         shutdownWhenDone = try c.decodeIfPresent(Bool.self, forKey: .shutdownWhenDone) ?? d.shutdownWhenDone
+        sleepWhenDone = try c.decodeIfPresent(Bool.self, forKey: .sleepWhenDone) ?? d.sleepWhenDone
+        postRunShortcut = try c.decodeIfPresent(String.self, forKey: .postRunShortcut) ?? d.postRunShortcut
+        incognitoMode = try c.decodeIfPresent(Bool.self, forKey: .incognitoMode) ?? d.incognitoMode
+        applyFinderTags = try c.decodeIfPresent(Bool.self, forKey: .applyFinderTags) ?? d.applyFinderTags
+        powerSaverEnabled = try c.decodeIfPresent(Bool.self, forKey: .powerSaverEnabled) ?? d.powerSaverEnabled
+        validateResume = try c.decodeIfPresent(Bool.self, forKey: .validateResume) ?? d.validateResume
+        domainFolderRules = try c.decodeIfPresent([String: String].self, forKey: .domainFolderRules) ?? d.domainFolderRules
         cookiesFromBrowser = try c.decodeIfPresent(String.self, forKey: .cookiesFromBrowser) ?? d.cookiesFromBrowser
         maxConcurrentDownloads = try c.decodeIfPresent(Int.self, forKey: .maxConcurrentDownloads) ?? d.maxConcurrentDownloads
         segmentsPerDownload = try c.decodeIfPresent(Int.self, forKey: .segmentsPerDownload) ?? d.segmentsPerDownload

@@ -104,7 +104,7 @@ struct DeleteDownloadsSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 430)
+        .frame(width: 380)
         // Esc selalu menutup sheet ini, karena tombolnya tidak bisa difokuskan
         // (noFocusRing) sehingga keyboardShortcut(.cancelAction) tidak aktif.
         .onExitCommand { dismiss() }

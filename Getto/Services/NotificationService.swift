@@ -52,11 +52,13 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         UNUserNotificationCenter.current().add(req)
     }
 
-    /// Hitung mundur shutdown (selalu dikirim — penting untuk keselamatan).
-    func notifyShutdownCountdown() {
+    /// Hitung mundur aksi daya (selalu dikirim — penting untuk keselamatan).
+    func notifyShutdownCountdown(sleeping: Bool = false) {
         let content = UNMutableNotificationContent()
         content.title = NSLocalizedString("notif.shutdown.title", value: "Semua unduhan selesai", comment: "")
-        content.body = NSLocalizedString("notif.shutdown.body", value: "Komputer akan dimatikan dalam 60 detik. Tambahkan unduhan baru untuk membatalkan.", comment: "")
+        content.body = sleeping
+            ? NSLocalizedString("notif.sleep.body", value: "Komputer akan tidur dalam 60 detik. Tambahkan unduhan baru untuk membatalkan.", comment: "")
+            : NSLocalizedString("notif.shutdown.body", value: "Komputer akan dimatikan dalam 60 detik. Tambahkan unduhan baru untuk membatalkan.", comment: "")
         content.sound = .default
         let req = UNNotificationRequest(identifier: "getto-shutdown", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req)
