@@ -471,13 +471,13 @@ scripts/          # fetch-binaries.sh, build.sh, make-dmg.sh, notarize.sh
   dalam file mode `0600` yang di-*lock* lintas-proses (`flock`) dan selalu
   di-`fchmod` saat dibaca (bisa dirotasi lewat `/rotate-token`). Log otomatis
   **diredaksi** (query URL, userinfo, cookie ganda, dan header sensitif).
-- Unit test: **56 test** di `GettoTests/GettoCoreTests.swift` (46) dan
+- Unit test: **58 test** di `GettoTests/GettoCoreTests.swift` (48) dan
   `GettoSecurityTests.swift` (10) memakai `@testable import Getto`, mencakup
   sanitasi/kanonicalisasi header, redaksi log (cookie ganda & userinfo URL),
   normalisasi Google Drive, checksum (termasuk penolakan hex pendek), bandwidth
   scheduler (lintas tengah malam), validasi ID ekstensi, filter skema URL,
   sanitasi riwayat dan nama file, status takeover, retry, dan template nama
-  file. Ekstensi memiliki **15 test Node** dengan mock `chrome.*` untuk
+  file. Ekstensi memiliki **17 test Node** dengan mock `chrome.*` untuk
   `sendToGetto`, payload `/add`, `srcUrl`, takeover 404, dan diagnosis.
   File sementara test dibuat di direktori unik di bawah
   `~/tmp/scratch/getto-tests/` dan dibersihkan setelah tiap test. Jalankan lewat

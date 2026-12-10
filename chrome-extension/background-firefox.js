@@ -763,6 +763,21 @@ async function waitForTakeover(itemId) {
   return { ok: false, reason: "timeout " + (TAKEOVER_POLL_MAX * TAKEOVER_POLL_MS) + " ms (status: " + (lastStatus || "?") + ")" };
 }
 
+// Takeover batal SETELAH /add diterima: item sudah ada di Getto, jadi harus
+// dibatalkan di sana. Tanpa ini berkas yang sama terunduh dua kali (Chrome
+// dipertahankan + Getto melanjutkan).
+async function cancelRemote(itemId) {
+  if (!itemId) return;
+  const token = await getToken();
+  if (!token) return;
+  try {
+    await httpSend("/cancel", { id: String(itemId) }, token);
+    logEvent("takeover-cancelled", "id=" + String(itemId));
+  } catch (e) {
+    logEvent("takeover-cancel-error", String((e && e.message) || e));
+  }
+}
+
 async function handoffTakeover(item, tab) {
   setInflight(item.id, { filename: item.filename || item.url, url: item.url, phase: "mengirim ke Getto" });
   try {
@@ -785,6 +800,8 @@ async function handoffTakeover(item, tab) {
     if (!observed.ok) {
       logEvent("takeover-failed", (item.filename || item.url) + " — " + observed.reason +
         "; unduhan Chrome dipertahankan");
+      // Bersihkan item yang sudah terlanjur masuk antrean Getto.
+      await cancelRemote(result.id);
       return result;
     }
     // Download bisa sudah selesai saat polling selesai: cancel boleh gagal,
@@ -1168,6 +1185,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .then(() => chrome.tabs.query({ active: true, lastFocusedWindow: true }))
       .then(async (tabs) => sendResponse(await sendToGetto(msg.url, tabs[0], msg.profile)))
       .catch((e) => { logEvent("send-url-error", String((e && e.message) || e)); sendResponse(fail(e)); });
+    return true;
+  }
+  if (msg?.type === "send-urls") {
+    // Batch: satu panggilan /add dengan `urls` alih-alih N request berurutan.
+    const urls = dedupeUrls(Array.isArray(msg.urls) ? msg.urls : [], 200);
+    if (!urls.length) { rejectUrl("(batch)", "send-urls").then(sendResponse); return true; }
+    saveProfile(msg.profile)
+      .then(() => chrome.tabs.query({ active: true, lastFocusedWindow: true }))
+      .then(async (tabs) => {
+        const tab = tabs && tabs[0];
+        const r = await sendToGetto(urls[0], tab, msg.profile, urls.slice(1));
+        sendResponse({ ...r, count: urls.length });
+      })
+      .catch((e) => { logEvent("send-urls-error", String((e && e.message) || e)); sendResponse(fail(e)); });
     return true;
   }
   if (msg?.type === "ping-host") {

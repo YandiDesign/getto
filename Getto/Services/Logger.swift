@@ -93,8 +93,10 @@ enum Logger {
     }
 
     static var logFileURL: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("Getto/getto.log")
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support", isDirectory: true)
+        return base.appendingPathComponent("Getto/getto.log")
     }
 
     /// Tulis buffer ke disk dengan rotasi sederhana: satu backup, ukuran dibatasi.

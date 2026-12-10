@@ -320,14 +320,23 @@ func fileChecksum(path: String, algorithm: ChecksumAlgorithm) -> String? {
 }
 
 /// Ruang kosong (byte) pada volume tempat path berada.
+/// `-1` = tidak diketahui (folder belum ada / volume tidak terbaca) supaya
+/// pemanggil tidak salah menyimpulkan "disk penuh".
 func availableDiskSpace(atPath path: String) -> Int64 {
     let url = URL(fileURLWithPath: path)
-    let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-    return Int64(values?.volumeAvailableCapacityForImportantUsage ?? 0)
+    guard let values = try? url.resourceValues(forKeys: [
+        .volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey
+    ]) else { return -1 }
+    if let important = values.volumeAvailableCapacityForImportantUsage { return Int64(important) }
+    if let plain = values.volumeAvailableCapacity { return Int64(plain) }
+    return -1
 }
 
 /// Murni: apakah ruang tersedia cukup untuk ukuran unduhan (plus 5% margin)?
+/// Ruang yang tidak diketahui (`available < 0`) tidak memblokir unduhan —
+/// biarkan mesin unduh yang melaporkan kegagalan sebenarnya.
 func hasEnoughDiskSpace(available: Int64, required: Int64) -> Bool {
     guard required > 0 else { return true }
+    guard available >= 0 else { return true }
     return available >= Int64(Double(required) * 1.05)
 }

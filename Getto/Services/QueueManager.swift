@@ -158,6 +158,9 @@ final class QueueManager: ObservableObject {
     // MARK: - Lifecycle
 
     func start() async {
+        // Idempoten: `.onAppear` bisa terpanggil ulang saat jendela dibuka lagi.
+        // Jangan reset hitungan retry / mulai timer ganda saat sudah berjalan.
+        if engineHealth == .running || engineHealth == .starting { return }
         // Server lokal untuk ekstensi: jalan terlepas dari status aria2.
         isStopping = false
         LocalHTTPServer.shared.start()
@@ -456,7 +459,11 @@ final class QueueManager: ObservableObject {
                 if !ext.isEmpty { safe += "." + ext }
             }
             items[idx].fileName = safe
-            items[idx].destinationPath = (settings.downloadDirectory as NSString).appendingPathComponent(safe)
+            // Pakai folder item itu sendiri, bukan folder global saat ini:
+            // pengguna bisa mengganti folder unduhan antara /add dan callback.
+            let currentDir = (items[idx].destinationPath as NSString).deletingLastPathComponent
+            let dir = currentDir.isEmpty ? settings.downloadDirectory : currentDir
+            items[idx].destinationPath = (dir as NSString).appendingPathComponent(safe)
         }
         if let fileSize, fileSize > 0 { items[idx].totalBytes = fileSize }
         if let priority { items[idx].priority = min(2, max(0, priority)) }
@@ -476,7 +483,11 @@ final class QueueManager: ObservableObject {
             // halaman konfirmasi virus-scan untuk file besar).
             let normalized = googleDriveDirectURL(url) ?? url
             // Jangan duplikat URL yang masih aktif (queued/downloading) — cukup kembalikan item lama.
-            if let existing = items.first(where: { $0.urlString == normalized && ($0.status == .queued || $0.status == .downloading) }) {
+            // Status yang masih "memegang" URL ini: jangan buat item duplikat.
+            // `paused`/`seeding` dulu terlewat sehingga URL yang dijeda bisa
+            // ditambahkan dua kali dan menulis berkas yang sama.
+            let liveStatuses: Set<DownloadStatus> = [.queued, .downloading, .paused, .seeding]
+            if let existing = items.first(where: { $0.urlString == normalized && liveStatuses.contains($0.status) }) {
                 created.append(existing)
                 continue
             }
@@ -754,16 +765,13 @@ final class QueueManager: ObservableObject {
         guard let i = items.firstIndex(where: { $0.id == itemID }) else { return }
         items[i].engineId = gid
         if !indexes.isEmpty { items[i].selectedTorrentFileIndexes = indexes }
-        items[i].status = .downloading
+        // Jangan langsung `.downloading`: itu melewati `runningCount` dan bisa
+        // membuat slot mesin melebihi maxConcurrentDownloads. Masukkan ke
+        // antrean; `launchTorrent` akan melanjutkan gid yang sudah disiapkan.
+        items[i].status = .queued
         items[i].errorMessage = nil
         save()
-        let selected = indexes
-        Task {
-            if !selected.isEmpty {
-                try? await self.aria2.setSelectedFiles(engineId: gid, indexes: selected)
-            }
-            try? await self.aria2.resume(engineId: gid)
-        }
+        launchNextIfNeeded()
     }
 
     /// Hasil probe metadata (nama server + ukuran). Satu flight per item.
@@ -910,6 +918,9 @@ final class QueueManager: ObservableObject {
     /// Generasi peluncuran per item: catch dari task lama yang sudah digantikan
     /// relaunch (mis. restart slow mode) harus diabaikan.
     private var mediaGen: [UUID: Int] = [:]
+    /// Waktu update UI terakhir per item media. yt-dlp mencetak progres sangat
+    /// sering; menulis `items` tiap baris memicu render ulang seluruh daftar.
+    private var lastMediaUIUpdate: [UUID: Date] = [:]
     /// Hitung gagal RPC beruntun per gid (untuk self-heal gid basi).
     private var rpcFailCount: [String: Int] = [:]
     /// Item yang sudah diverifikasi Cloudflare (satu kali per item).
@@ -944,7 +955,10 @@ final class QueueManager: ObservableObject {
         retryAttempts[id] = attempt
         retryTasks[id]?.cancel()
         retryTasks[id] = Task { @MainActor in
-            let delay = UInt64(attempt * 2) * 1_000_000_000
+            // Backoff eksponensial berbatas (1, 2, 4, … maks 60 dtk) + jitter
+            // agar banyak item yang gagal bersamaan tidak retry serempak.
+            let base = min(60.0, pow(2.0, Double(attempt - 1)))
+            let delay = UInt64((base + Double.random(in: 0...0.4) * base) * 1_000_000_000)
             try? await Task.sleep(nanoseconds: delay)
             guard !Task.isCancelled else { return }
             self.retryTasks.removeValue(forKey: id)
@@ -1053,6 +1067,7 @@ final class QueueManager: ObservableObject {
             mediaTasks[items[idx].id]?.cancel()
             mediaTasks.removeValue(forKey: items[idx].id)
             mediaGen.removeValue(forKey: items[idx].id)
+            lastMediaUIUpdate.removeValue(forKey: items[idx].id)
             if let proc = mediaProcesses.removeValue(forKey: items[idx].id) {
                 mediaProcessesToStop.append(proc)
             }
@@ -1431,6 +1446,15 @@ final class QueueManager: ObservableObject {
 
     private func launchTorrent(item: DownloadItem) async throws {
         try await aria2.ensureRunning(settings: settings)
+        // Torrent yang sudah disiapkan lewat pemilih file punya gid (paused di
+        // aria2). Lanjutkan gid itu alih-alih menambah torrent baru.
+        if let gid = item.engineId {
+            if let selected = item.selectedTorrentFileIndexes, !selected.isEmpty {
+                try? await aria2.setSelectedFiles(engineId: gid, indexes: selected)
+            }
+            try await aria2.resume(engineId: gid)
+            return
+        }
         let selected = item.selectedTorrentFileIndexes
         let gid: String
         let dlLimit = settings.torrentDownloadLimitKBps
@@ -1500,6 +1524,12 @@ final class QueueManager: ObservableObject {
             guard let strongSelf = self else { return }
             DispatchQueue.main.async {
                 guard let idx = strongSelf.items.firstIndex(where: { $0.id == item.id }) else { return }
+                // Throttle ~5 Hz: progres tetap mulus, main thread tidak banjir.
+                let now = Date()
+                if now.timeIntervalSince(strongSelf.lastMediaUIUpdate[item.id] ?? .distantPast) < 0.2 {
+                    return
+                }
+                strongSelf.lastMediaUIUpdate[item.id] = now
                 strongSelf.items[idx].totalBytes = total
                 strongSelf.items[idx].downloadedBytes = downloaded
                 strongSelf.items[idx].speedBytesPerSec = speed
@@ -1523,16 +1553,23 @@ final class QueueManager: ObservableObject {
             // tidak boleh mengubah item yang sudah digantikan (fix resurrect).
             guard self.mediaGen[item.id] == gen,
                   self.mediaTasks[item.id]?.isCancelled != true else { return }
-            if let mismatch = Self.checksumMismatch(path: file.path,
-                                                    expectedRaw: item.expectedChecksum) {
+            var checksumNote: String?
+            switch Self.verifyChecksum(path: file.path, expectedRaw: item.expectedChecksum) {
+            case .mismatch(let mismatch):
                 self.items[idx].status = .failed
                 self.items[idx].errorMessage = mismatch
                 NotificationService.shared.notifyFailed(fileName: item.fileName, reason: mismatch)
                 self.save()
                 self.launchNextIfNeeded()
                 return
+            case .unreadable(let note):
+                // File tetap disimpan; hanya tandai belum terverifikasi.
+                checksumNote = note
+            case .ok:
+                break
             }
             self.items[idx].status = .completed
+            self.items[idx].phaseDescription = checksumNote
             self.items[idx].completedAt = Date()
             self.retryAttempts[item.id] = nil
             let finalFile = self.postProcess(file, itemID: item.id)
@@ -1684,15 +1721,19 @@ final class QueueManager: ObservableObject {
                                     self.items[idx].completedAt = Date()
                                     self.items[idx].phaseDescription = nil
                                     self.retryAttempts[item.id] = nil
-                                    if let mismatch = Self.checksumMismatch(
+                                    let checksum = Self.verifyChecksum(
                                         path: donePath,
-                                        expectedRaw: self.items[idx].expectedChecksum) {
+                                        expectedRaw: self.items[idx].expectedChecksum)
+                                    if case .mismatch(let mismatch) = checksum {
                                         try? FileManager.default.removeItem(atPath: donePath)
                                         self.items[idx].status = .failed
                                         self.items[idx].errorMessage = mismatch
                                         NotificationService.shared.notifyFailed(
                                             fileName: doneName, reason: mismatch)
                                     } else {
+                                        if case .unreadable(let note) = checksum {
+                                            self.items[idx].phaseDescription = note
+                                        }
                                         let finalFile = self.postProcess(
                                             URL(fileURLWithPath: donePath), itemID: item.id)
                                         self.items[idx].destinationPath = finalFile.path
@@ -1797,18 +1838,24 @@ final class QueueManager: ObservableObject {
         guard settings.shutdownWhenDone,
               QueueManager.shouldShutdown(items: items) else { return }
         Logger.log("shutdown dieksekusi")
-        do {
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-            proc.arguments = ["-e", "tell application \"System Events\" to shut down"]
-            try proc.run()
-            proc.waitUntilExit()
-            if proc.terminationStatus != 0 {
-                NotificationService.shared.notifyShutdownFailed()
+        // `osascript` bisa menggantung (dialog izin Aksesibilitas). Menunggunya
+        // di MainActor membekukan seluruh UI, jadi jalankan di luar main.
+        Task.detached(priority: .userInitiated) {
+            var failed = false
+            do {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+                proc.arguments = ["-e", "tell application \"System Events\" to shut down"]
+                try proc.run()
+                proc.waitUntilExit()
+                failed = proc.terminationStatus != 0
+            } catch {
+                Logger.log("shutdown gagal: \(error)")
+                failed = true
             }
-        } catch {
-            Logger.log("shutdown gagal: \(error)")
-            NotificationService.shared.notifyShutdownFailed()
+            if failed {
+                await MainActor.run { NotificationService.shared.notifyShutdownFailed() }
+            }
         }
     }
     /// Verifikasi tantangan Cloudflare ("Just a moment...") untuk link HTTP
@@ -1838,19 +1885,37 @@ final class QueueManager: ObservableObject {
         }
     }
 
-    /// Verifikasi checksum file hasil unduhan. Kembalikan pesan bila tidak cocok.
-    nonisolated static func checksumMismatch(path: String, expectedRaw: String?) -> String? {
-        guard let expected = ExpectedChecksum.parse(expectedRaw) else { return nil }
-        // Jangan pernah menghapus file hanya karena gagal membacanya: error I/O
-        // harus melewati verifikasi, bukan menghasilkan checksum "potongan".
+    /// Hasil verifikasi checksum. Membedakan "tidak cocok" (file boleh
+    /// dihapus) dari "tidak bisa dibaca" (file TIDAK boleh dihapus).
+    enum ChecksumOutcome {
+        case ok
+        case mismatch(String)
+        case unreadable(String)
+    }
+
+    nonisolated static func verifyChecksum(path: String, expectedRaw: String?) -> ChecksumOutcome {
+        guard let expected = ExpectedChecksum.parse(expectedRaw) else { return .ok }
         guard let actual = try? fileChecksumThrowing(path: path,
                                                      algorithm: expected.algorithm) else {
-            Logger.log("checksum dilewati (gagal baca): \(path)")
-            return nil
+            Logger.log("checksum tidak terverifikasi (gagal baca): \(path)")
+            return .unreadable(NSLocalizedString("err.checksumUnreadable",
+                value: "Checksum belum terverifikasi karena file gagal dibaca.",
+                comment: ""))
         }
-        guard actual.lowercased() != expected.hex.lowercased() else { return nil }
-        return String(format: NSLocalizedString("err.checksum", value: "Checksum tidak cocok. Diharapkan %@, didapat %@.", comment: ""),
-                      expected.hex, actual)
+        guard actual.lowercased() != expected.hex.lowercased() else { return .ok }
+        let message = String(format: NSLocalizedString("err.checksum",
+            value: "Checksum tidak cocok. Diharapkan %@, didapat %@.", comment: ""),
+            expected.hex, actual)
+        return .mismatch(message)
+    }
+
+    /// Verifikasi checksum file hasil unduhan. Kembalikan pesan bila tidak cocok.
+    /// (Wrapper kompatibel: hasil `.unreadable` sengaja bukan mismatch.)
+    nonisolated static func checksumMismatch(path: String, expectedRaw: String?) -> String? {
+        if case .mismatch(let message) = verifyChecksum(path: path, expectedRaw: expectedRaw) {
+            return message
+        }
+        return nil
     }
 
     /// Validasi pasca-unduh: tolak halaman HTML yang menyamar jadi file
@@ -1982,12 +2047,17 @@ final class QueueManager: ObservableObject {
     /// Tulis state ke disk dengan koalesensi 2 detik. Perubahan struktural
     /// ditulis segera; progres saja ditulis paling sering tiap 15 detik.
     private func save() {
-        saveWorkItem?.cancel()
         let structural = persistedSignature() != lastPersistedSignature
         if !structural, Date().timeIntervalSince(lastSaveAt) < 15 { return }
+        // JANGAN batalkan tulisan yang sudah menunggu. Dulu tiap poll (0,5 dtk)
+        // menjadwal ulang, sehingga selama ada unduhan aktif item simpan tidak
+        // pernah sempat jalan (starvation) dan state bisa hilang saat crash.
+        // Work item membaca state TERBARU saat dieksekusi, jadi menahannya aman.
+        guard saveWorkItem == nil else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             Task { @MainActor in
+                self.saveWorkItem = nil
                 self.lastPersistedSignature = self.persistedSignature()
                 self.lastSaveAt = Date()
                 self.store.saveQueue(self.items)

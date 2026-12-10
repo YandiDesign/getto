@@ -23,8 +23,10 @@ private let localPort = 17842
 /// di app — kedua proses membaca file yang identik.
 private enum HostToken {
     static var url: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("Getto/http-token")
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support", isDirectory: true)
+        return base.appendingPathComponent("Getto/http-token")
     }
 
     /// Sama persis dengan GettoToken di app: lock inode yang sama supaya dua

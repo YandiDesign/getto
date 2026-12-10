@@ -11,7 +11,9 @@ import Darwin
 /// NSLock per-proses) agar tidak ada dua token yang saling menimpa.
 enum GettoToken {
     static let tokenURL: URL = {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support", isDirectory: true)
         return base.appendingPathComponent("Getto/http-token")
     }()
 

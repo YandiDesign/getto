@@ -281,27 +281,23 @@ document.getElementById("pasteClipboardBtn").onclick = async () => {
   }
 };
 
-document.getElementById("sendPastedBtn").onclick = async () => {
+document.getElementById("sendPastedBtn").onclick = () => {
   if (!guardEnabled()) return;
   const raw = (pasteUrlsEl.value || "").split(/[\s,;]+/).filter(Boolean);
   const urls = dedupeUrls(raw, 200);
   if (!urls.length) { toast("Tidak ada URL http/https yang valid.", "err"); return; }
   toast(`Mengirim ${urls.length} URL…`, "");
-  let ok = 0;
-  let failed = 0;
-  for (const url of urls) {
-    // Lewati jalur send-url yang sama: background mengambil cookie/UA dari tab aktif.
-    const r = await new Promise((resolve) => {
-      chrome.runtime.sendMessage({ type: "send-url", url, profile: currentProfile }, (res) => {
-        resolve(chrome.runtime.lastError ? { ok: false, message: chrome.runtime.lastError.message } : res);
-      });
-    });
-    if (r && r.ok && !r.fallback) ok++; else failed++;
-  }
-  if (ok) pasteUrlsEl.value = "";
-  toast(failed
-    ? `Terkirim ${ok} URL, gagal ${failed}.`
-    : `Terkirim ${ok} URL ke Getto ✓`, failed && !ok ? "err" : "ok");
+  // Satu pesan batch: background mengirim semuanya lewat satu request /add,
+  // bukan N request berurutan.
+  chrome.runtime.sendMessage({ type: "send-urls", urls, profile: currentProfile }, (r) => {
+    if (chrome.runtime.lastError || !r) { toast("Gagal mengirim URL", "err"); return; }
+    if (r.ok && !r.fallback) {
+      pasteUrlsEl.value = "";
+      toast(`Terkirim ${r.count || urls.length} URL ke Getto ✓`, "ok");
+    } else {
+      toast(r.warning || r.message || "Gagal mengirim", "err");
+    }
+  });
 };
 
 // ---------- pengaturan (gear) ----------

@@ -11,6 +11,7 @@ import Network
 /// - GET  /ping       → {ok, version} (tidak butuh token, untuk discovery)
 /// - GET  /status?id= → status satu item (dipakai ekstensi sebelum membatalkan unduhan Chrome)
 /// - POST /rotate-token → ganti token (butuh token lama)
+/// - POST /cancel     {id} → batalkan item (dipakai ekstensi saat takeover gagal)
 ///
 /// Keamanan:
 /// - listener diikat HANYA ke 127.0.0.1 (bukan 0.0.0.0/::);
@@ -31,9 +32,16 @@ final class LocalHTTPServer {
     private var liveConnections: Set<ObjectIdentifier> = []
     private var idleTimers: [ObjectIdentifier: DispatchWorkItem] = [:]
     private var requestTimes: [ObjectIdentifier: [Date]] = [:]
+    /// Limit global lintas-koneksi: klien lokal bisa membuka koneksi baru untuk
+    /// melewati limit per-koneksi, jadi hitung juga totalnya.
+    private var globalRequestTimes: [Date] = []
+    /// Origin yang sudah divalidasi untuk tiap koneksi (dipakai saat merespons,
+    /// termasuk dari DispatchQueue.main.async).
+    private var connectionCORS: [ObjectIdentifier: String] = [:]
     private static let maxConnections = 16
     private static let idleTimeout: TimeInterval = 10
     private static let maxRequestsPerWindow = 24
+    private static let maxGlobalRequestsPerWindow = 120
     private static let rateWindow: TimeInterval = 10
 
     /// Alasan bind/listener gagal terakhir. Dipakai UI/diagnostik untuk
@@ -147,6 +155,7 @@ final class LocalHTTPServer {
         let existed = liveConnections.remove(key) != nil
         let timer = idleTimers.removeValue(forKey: key)
         requestTimes.removeValue(forKey: key)
+        connectionCORS.removeValue(forKey: key)
         connectionLock.unlock()
         timer?.cancel()
         if existed { conn.cancel() }
@@ -189,7 +198,7 @@ final class LocalHTTPServer {
                 self.releaseConnection(conn)
                 return
             }
-            guard let headerEnd = self.headerEnd(in: buf) else {
+            guard let headerEnd = self.headerEnd(in: buf, from: max(0, buffer.count - 3)) else {
                 if isComplete { self.releaseConnection(conn); return }
                 self.receiveRequest(conn, buffer: buf)
                 return
@@ -207,6 +216,12 @@ final class LocalHTTPServer {
             for line in lines.dropFirst() {
                 let kv = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
                 if kv.count == 2 { headers[kv[0].lowercased()] = kv[1] }
+            }
+            // Parser ini hanya mendukung Content-Length. Menolak
+            // Transfer-Encoding mencegah desync/request smuggling.
+            if headers["transfer-encoding"] != nil {
+                self.respond(conn, status: 400, json: ["ok": false, "message": "Transfer-Encoding tidak didukung"])
+                return
             }
             let declared = Int(headers["content-length"] ?? "0") ?? 0
             guard declared >= 0 else { self.releaseConnection(conn); return }
@@ -258,8 +273,12 @@ final class LocalHTTPServer {
         let now = Date()
         var times = (requestTimes[key] ?? []).filter { now.timeIntervalSince($0) < Self.rateWindow }
         guard times.count < Self.maxRequestsPerWindow else { return false }
+        var global = globalRequestTimes.filter { now.timeIntervalSince($0) < Self.rateWindow }
+        guard global.count < Self.maxGlobalRequestsPerWindow else { return false }
         times.append(now)
         requestTimes[key] = times
+        global.append(now)
+        globalRequestTimes = global
         return true
     }
 
@@ -270,10 +289,13 @@ final class LocalHTTPServer {
         return raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "127.0.0.1:\(Self.port)"
     }
 
-    private func headerEnd(in buf: Data) -> Data.Index? {
+    /// Cari akhir header. `from` = offset awal pencarian; data yang sudah
+    /// dipindai tidak dipindai ulang (dulu O(n²) untuk header besar).
+    private func headerEnd(in buf: Data, from start: Int = 0) -> Data.Index? {
         let sep: [UInt8] = [13, 10, 13, 10]
         guard buf.count >= 4 else { return nil }
-        for i in 0...(buf.count - 4) {
+        let lower = max(0, min(start, buf.count - 4))
+        for i in lower...(buf.count - 4) {
             if buf[i] == sep[0] && buf[i+1] == sep[1] && buf[i+2] == sep[2] && buf[i+3] == sep[3] {
                 return buf.startIndex.advanced(by: i)
             }
@@ -292,6 +314,26 @@ final class LocalHTTPServer {
         return diff == 0
     }
 
+    /// Origin yang boleh membaca respons (ekstensi Chrome/Firefox kita).
+    /// `nil` untuk origin lain → tanpa header CORS, browser memblokir pembacaan.
+    /// Ini juga menutup fingerprinting `/ping` oleh situs web biasa.
+    private func allowedOrigin(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let origin = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !origin.isEmpty, origin.lowercased() != "null" else { return nil }
+        let normalized = origin.hasSuffix("/") ? String(origin.dropLast()) : origin
+        if normalized.lowercased().hasPrefix("moz-extension://") {
+            // Firefox memberi UUID internal acak per pemasangan, bukan ID
+            // ekstensi, jadi tidak mungkin dicocokkan dengan ID Chrome.
+            let uuid = String(normalized.dropFirst("moz-extension://".count))
+            return UUID(uuidString: uuid) != nil ? normalized : nil
+        }
+        let id = NativeHostInstaller.savedExtensionID
+        guard QueueManager.isValidExtensionID(id),
+              normalized == "chrome-extension://\(id)" else { return nil }
+        return normalized
+    }
+
     private func isAuthorized(headers: [String: String], obj: [String: Any]) -> Bool {
         guard let provided = headers["x-getto-token"],
               sameToken(provided, GettoToken.current) else { return false }
@@ -299,21 +341,7 @@ final class LocalHTTPServer {
         // Origin opsional (Native Host / curl lokal memakai token), tetapi
         // bila ada harus sah. `null` = dokumen opaque → selalu ditolak.
         if let rawOrigin = headers["origin"] {
-            let origin = rawOrigin.trimmingCharacters(in: .whitespacesAndNewlines)
-            if origin.lowercased() == "null" { return false }
-            let normalized = origin.hasSuffix("/") ? String(origin.dropLast()) : origin
-            if normalized.lowercased().hasPrefix("moz-extension://") {
-                // Firefox memberi UUID internal acak per pemasangan, bukan ID
-                // ekstensi, jadi tidak mungkin dicocokkan dengan ID Chrome yang
-                // tersimpan. Token tetap wajib; browser sendiri sudah membatasi
-                // pemanggil native host lewat `allowed_extensions`.
-                let uuid = String(normalized.dropFirst("moz-extension://".count))
-                guard UUID(uuidString: uuid) != nil else { return false }
-            } else {
-                let id = NativeHostInstaller.savedExtensionID
-                guard QueueManager.isValidExtensionID(id),
-                      normalized == "chrome-extension://\(id)" else { return false }
-            }
+            guard allowedOrigin(rawOrigin) != nil else { return false }
         }
 
         // `gettoEnabled` berasal dari chrome.storage dan ikut di payload.
@@ -332,20 +360,26 @@ final class LocalHTTPServer {
         let path = target.split(separator: "?").first.map(String.init) ?? "/"
         let query = target.split(separator: "?", maxSplits: 1).dropFirst().first.map(String.init) ?? ""
         let queryItems = URLComponents(string: "?" + query)?.queryItems ?? []
+        // Simpan origin yang sah per koneksi agar respons (termasuk yang dikirim
+        // nanti dari main queue) membawa header CORS yang tepat.
+        if let origin = allowedOrigin(headers["origin"]) {
+            connectionLock.lock()
+            connectionCORS[ObjectIdentifier(conn)] = origin
+            connectionLock.unlock()
+        }
 
         // CORS preflight dari popup berbasis fetch. Tidak mengubah state.
         if method == "OPTIONS" {
             var extra: [String: String] = [
                 "Access-Control-Allow-Headers": "content-type, x-getto-token",
                 "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-                "Access-Control-Max-Age": "600"
+                "Access-Control-Max-Age": "600",
+                "Vary": "Origin"
             ]
-            // Refleksikan Origin pemanggil bila ada, agar preflight lulus
-            // untuk ekstensi Chrome/Firefox (origin chrome-extension://...).
-            if let origin = headers["origin"], !origin.isEmpty {
+            // Refleksikan HANYA origin ekstensi kita. Origin asing tidak
+            // mendapat header CORS sehingga preflight-nya gagal.
+            if let origin = allowedOrigin(headers["origin"]) {
                 extra["Access-Control-Allow-Origin"] = origin
-            } else {
-                extra["Access-Control-Allow-Origin"] = "*"
             }
             self.respondRaw(conn, status: 204, body: Data(), extraHeaders: extra)
             return
@@ -409,7 +443,7 @@ final class LocalHTTPServer {
             self.respond(conn, status: 404, json: ["ok": false, "message": "tidak dikenal"])
             return
         }
-        guard path == "/add" || path == "/open-sheet" || path == "/rotate-token" else {
+        guard path == "/add" || path == "/open-sheet" || path == "/rotate-token" || path == "/cancel" else {
             self.respond(conn, status: 404, json: ["ok": false, "message": "tidak dikenal"])
             return
         }
@@ -492,6 +526,28 @@ final class LocalHTTPServer {
             }
             return
         }
+        if path == "/cancel" {
+            // Dipakai ekstensi saat takeover dibatalkan: mencegah berkas yang
+            // sama terunduh DUA kali (Chrome dipertahankan + Getto sudah mulai).
+            let idString = (obj["id"] as? String)
+                ?? queryItems.first(where: { $0.name == "id" })?.value
+            guard let idString, let id = UUID(uuidString: idString) else {
+                self.respond(conn, status: 400, json: ["ok": false, "message": "id tidak valid"])
+                return
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let queue = QueueManager.shared
+                let target = queue.items.first { $0.id == id && $0.status != .completed }
+                if let target {
+                    queue.cancel([target], deleteFiles: false, preserveHistory: true)
+                }
+                self.respond(conn, status: 200, json: [
+                    "ok": target != nil, "transport": "http"
+                ])
+            }
+            return
+        }
         if path == "/rotate-token" {
             // Kembalikan token baru agar caller benar-benar bisa memakainya.
             let rotated = GettoToken.rotate()
@@ -530,9 +586,16 @@ final class LocalHTTPServer {
         }
         var headerText = "HTTP/1.1 \(status) \(reason)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n"
         for (key, value) in extraHeaders { headerText += "\(key): \(value)\r\n" }
-        // CORS: izinkan ekstensi browser membaca respons dari loopback.
+        // CORS: hanya refleksikan origin ekstensi yang sudah divalidasi.
+        // Jangan pernah `*` — itu membuat situs web mana pun bisa membaca
+        // respons loopback (mis. fingerprinting /ping).
         if extraHeaders["Access-Control-Allow-Origin"] == nil {
-            headerText += "Access-Control-Allow-Origin: *\r\n"
+            connectionLock.lock()
+            let origin = connectionCORS[ObjectIdentifier(conn)]
+            connectionLock.unlock()
+            if let origin {
+                headerText += "Access-Control-Allow-Origin: \(origin)\r\nVary: Origin\r\n"
+            }
         }
         headerText += "\r\n"
         var out = Data(headerText.utf8)

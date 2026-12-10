@@ -290,6 +290,24 @@ final class GettoCoreTests: XCTestCase {
         XCTAssertFalse(hasEnoughDiskSpace(available: 1049, required: 1000))
     }
 
+    func testHasEnoughDiskSpaceUnknownDoesNotBlock() {
+        // Folder/volume tidak terbaca → -1, jangan salah menyimpulkan "penuh".
+        XCTAssertTrue(hasEnoughDiskSpace(available: -1, required: 1000))
+    }
+
+    func testChecksumUnreadableIsNotTreatedAsMismatch() {
+        let missing = "/nonexistent/getto-test/\(UUID().uuidString).bin"
+        if case .unreadable = QueueManager.verifyChecksum(
+            path: missing, expectedRaw: "md5:00000000000000000000000000000000") {
+            // benar: file tidak bisa dibaca, bukan dianggap mismatch
+        } else {
+            XCTFail("checksum file tak terbaca harus .unreadable")
+        }
+        // Wrapper lama tetap nil agar file tidak dihapus.
+        XCTAssertNil(QueueManager.checksumMismatch(
+            path: missing, expectedRaw: "md5:00000000000000000000000000000000"))
+    }
+
     // MARK: - Scheduler & retry
 
     func testBandwidthWindowNormal() {

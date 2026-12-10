@@ -28,7 +28,17 @@ final class Aria2Engine: DownloadEngine {
     /// memakainya untuk segera menandai engine Health = failed.
     var onDaemonTermination: ((Process) -> Void)?
 
-    private let session = URLSession.shared
+    /// Sesi khusus RPC loopback: batas koneksi per host lebih tinggi (polling
+    /// banyak gid sekaligus) dan tanpa cache, terpisah dari URLSession.shared
+    /// yang dipakai probe/metadata jaringan.
+    private let session: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpMaximumConnectionsPerHost = 16
+        cfg.timeoutIntervalForRequest = 30
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.urlCache = nil
+        return URLSession(configuration: cfg)
+    }()
 
     var isRunning: Bool {
         stateLock.lock(); defer { stateLock.unlock() }
@@ -106,7 +116,11 @@ final class Aria2Engine: DownloadEngine {
             "--enable-peer-exchange=\(settings.torrentPEX ? "true" : "false")",
             "--bt-force-encryption=\(settings.torrentEncryption ? "true" : "false")",
             "--listen-port=\(settings.torrentPort)",
-            "--seed-ratio=\(settings.torrentSeedRatioLimit)",
+            // aria2: --seed-ratio=0 berarti SEED SELAMANYA. Rasio 0 di UI
+            // dimaksudkan "jangan seeding", jadi pakai --seed-time=0.
+            settings.torrentSeedRatioLimit > 0
+                ? "--seed-ratio=\(settings.torrentSeedRatioLimit)"
+                : "--seed-time=0",
             "--max-overall-download-limit=\(settings.globalSpeedLimitKBps > 0 ? "\(settings.globalSpeedLimitKBps)K" : "0")",
             "--max-overall-upload-limit=\(settings.torrentUploadLimitKBps > 0 ? "\(settings.torrentUploadLimitKBps)K" : "0")",
             "--daemon=false",
