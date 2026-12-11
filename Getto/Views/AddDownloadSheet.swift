@@ -191,7 +191,11 @@ struct AddDownloadSheet: View {
 Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .noFocusRing()
-                Button(action: add) {
+                Button {
+                    // `add` adalah MainActor; Button meminta closure nonisolated.
+                    let action = UncheckedBox(add)
+                    Task { @MainActor in action.value() }
+                } label: {
                     Text(NSLocalizedString("common.download", value: "Unduh", comment: ""))
                         .font(gettoFont(13.5, weight: .semibold))
                         .foregroundColor(.white)

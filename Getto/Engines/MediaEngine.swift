@@ -141,8 +141,8 @@ final class MediaEngine {
         headers: [String: String] = [:],
         cookiesFromBrowser: String = "",
         proxy: String? = nil,
-        processHandler: ((Process) -> Void)? = nil,
-        onProgress: @escaping (_ downloaded: Int64, _ total: Int64, _ speed: Int64, _ phase: String) -> Void
+        processHandler: (@Sendable (Process) -> Void)? = nil,
+        onProgress: @escaping @Sendable (_ downloaded: Int64, _ total: Int64, _ speed: Int64, _ phase: String) -> Void
     ) async throws -> URL {
         guard let ytDlp = ytDlpURL else { throw EngineError.binaryNotFound("yt-dlp") }
         let safeURL = try validatedHTTPURLString(urlString)

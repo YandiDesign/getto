@@ -219,6 +219,13 @@ private func writeMessage(_ dict: [String: Any]) {
     FileHandle.standardOutput.write(data)
 }
 
+/// Pembungkus nilai yang diakses dari closure `@Sendable`. Keselamatan di sini
+/// dijamin `DispatchSemaphore` (penulis selesai sebelum penunggu bangun).
+private final class SendableBox<T>: @unchecked Sendable {
+    var value: T
+    init(_ value: T) { self.value = value }
+}
+
 /// POST ke aplikasi yang sedang berjalan. Token dikirim di header, payload
 /// lengkap (termasuk cookie/referer/profil) di body — tidak pernah di URL.
 private func postAdd(_ payload: [String: Any]) -> [String: Any]? {
@@ -231,21 +238,21 @@ private func postAdd(_ payload: [String: Any]) -> [String: Any]? {
     req.httpBody = body
     req.timeoutInterval = 3
 
-    let sema = DispatchSemaphore(value: 0)
-    var result: [String: Any]?
+    let sema = SendableBox(DispatchSemaphore(value: 0))
+    let result = SendableBox<[String: Any]?>(nil)
     let task = URLSession.shared.dataTask(with: req) { data, response, error in
-        defer { sema.signal() }
+        defer { sema.value.signal() }
         guard error == nil,
               let http = response as? HTTPURLResponse, http.statusCode == 200,
               let data = data,
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               obj["ok"] as? Bool == true else { return }
-        result = obj
+        result.value = obj
     }
     task.resume()
     // Timeout menghindari native host menggantung selamanya.
-    if sema.wait(timeout: .now() + 4) == .timedOut { task.cancel() }
-    return result
+    if sema.value.wait(timeout: .now() + 4) == .timedOut { task.cancel() }
+    return result.value
 }
 
 /// Fallback terakhir: URL scheme dengan HANYA parameter `url` (tanpa cookie,

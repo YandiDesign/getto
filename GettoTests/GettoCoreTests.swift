@@ -636,4 +636,11 @@ final class GettoCoreTests: XCTestCase {
         ExtendedAttributes.copyQuarantine(from: source, to: dest)
         XCTAssertEqual(ExtendedAttributes.value(ExtendedAttributes.quarantine, at: dest), flag)
     }
+
+    func testURLSessionEngineIDRouting() {
+        XCTAssertTrue(URLSessionEngine.isEngineID("urlsession:ABC-123"))
+        XCTAssertTrue(URLSessionEngine.isEngineID(URLSessionEngine.gidPrefix + UUID().uuidString))
+        XCTAssertFalse(URLSessionEngine.isEngineID("2089b05ecca3d829"))
+        XCTAssertFalse(URLSessionEngine.isEngineID(""))
+    }
 }

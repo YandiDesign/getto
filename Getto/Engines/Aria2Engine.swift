@@ -5,7 +5,10 @@ import Darwin
 /// Alasan pilih aria2c: satu binary menangani multi-koneksi HTTP + torrent/magnet,
 /// tanpa wrapper C++ (lihat rencana). aria2c dijalankan dengan --enable-rpc pada
 /// port loopback acak + secret acak per sesi.
-final class Aria2Engine: DownloadEngine {
+// State internal (`daemon`, port, secret, opsi gid) dilindungi NSLock;
+// `inFlightTask` dilindungi `startLock`. Konformansi Sendable manual ini
+// memungkinkan pemanggilan dari Task tanpa berpindah actor.
+final class Aria2Engine: DownloadEngine, @unchecked Sendable {
     private let stateLock = NSLock()
     private let startLock = NSLock()
     private var rpcPort: Int = 0
@@ -207,12 +210,14 @@ final class Aria2Engine: DownloadEngine {
         guard let p, p.isRunning else { return }
         // `aria2.shutdown` adalah jalur berhenti yang rapi (bukan SIGTERM).
         // Tunggu singkat; bila RPC tidak merespons, terminate sebagai fallback.
-        let sema = DispatchSemaphore(value: 0)
+        // DispatchSemaphore bukan Sendable; bungkus karena penggunaannya
+        // memang sinkron (satu penunggu, satu pemberi sinyal).
+        let semaBox = UncheckedBox(DispatchSemaphore(value: 0))
         Task {
             _ = try? await self.rpc(method: "aria2.shutdown", params: [])
-            sema.signal()
+            semaBox.value.signal()
         }
-        _ = sema.wait(timeout: .now() + 1.5)
+        _ = semaBox.value.wait(timeout: .now() + 1.5)
         if p.isRunning { p.terminate() }
     }
 

@@ -1,8 +1,8 @@
 import AppKit
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var keyMonitor: Any?
-    private var windowObserver: NSObjectProtocol?
     private var didPrepareWindow = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -16,14 +16,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Selesaikan kerja malas AppKit SEBELUM interaksi pertama, tepat setelah
         // jendela benar-benar menggambar frame pertamanya (bukan lewat timer
         // tebak-tebakan seperti sebelumnya). Tidak menggeser jendela.
-        windowObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.didUpdateNotification, object: nil, queue: .main
-        ) { [weak self] note in
-            guard let self,
-                  let window = note.object as? NSWindow,
-                  window.isVisible, window.canBecomeMain else { return }
-            self.prepareWindowForInteraction(window)
-        }
+        // Selector-based (bukan closure @Sendable): NSWindow dan self adalah
+        // MainActor-bound, dan notifikasi AppKit diposting di main thread.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(windowDidUpdate(_:)),
+            name: NSWindow.didUpdateNotification, object: nil)
         // Space → Quick Look; Escape → tutup detail (via KeyHandler).
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let vm = DownloadListViewModel.shared
@@ -75,6 +72,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc private func windowDidUpdate(_ note: Notification) {
+        guard let window = note.object as? NSWindow,
+              window.isVisible, window.canBecomeMain else { return }
+        prepareWindowForInteraction(window)
+    }
+
     /// Selesaikan inisialisasi malas jendela sebelum drag pertama, TANPA
     /// mengubah tampilan:
     /// - jadikan content view layer-backed lebih awal (AppKit mengonversi
@@ -88,10 +91,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func prepareWindowForInteraction(_ window: NSWindow) {
         guard !didPrepareWindow else { return }
         didPrepareWindow = true
-        if let observer = windowObserver {
-            NotificationCenter.default.removeObserver(observer)
-            windowObserver = nil
-        }
+        NotificationCenter.default.removeObserver(
+            self, name: NSWindow.didUpdateNotification, object: nil)
         window.isMovableByWindowBackground = false
         window.contentView?.wantsLayer = true
         window.contentView?.layoutSubtreeIfNeeded()
@@ -122,6 +123,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: NSLocalizedString("common.cancel", value: "Batal", comment: ""))
         alert.alertStyle = .warning
         return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+    }
+
+    /// Share Extension menulis tautan ke App Group; ambil saat aplikasi aktif.
+    func applicationDidBecomeActive(_ notification: Notification) {
+        let shared = SharedInbox.drain()
+        guard !shared.isEmpty else { return }
+        Logger.log("tautan dari Share Extension: \(shared.count)")
+        QueueManager.shared.addLinks(shared.joined(separator: "\n"))
     }
 
     func applicationWillTerminate(_ notification: Notification) {

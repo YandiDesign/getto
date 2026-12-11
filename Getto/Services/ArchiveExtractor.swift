@@ -330,7 +330,7 @@ enum ArchiveExtractor {
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
-        final class OutputBox { var data = Data() }
+        final class OutputBox: @unchecked Sendable { var data = Data() }
         let box = OutputBox()
         let boxLock = NSLock()
         pipe.fileHandleForReading.readabilityHandler = { handle in

@@ -75,13 +75,44 @@ sign_code() { # $1 = file atau bundle
   fi
 }
 
+sign_with_entitlements() { # $1 = bundle, $2 = entitlements
+  local f="$1" ent="$2"
+  if [ -n "$SIGN_IDENTITY" ]; then
+    codesign --force --sign "$SIGN_IDENTITY" --options runtime "${TIMESTAMP_ARG[@]}" \
+      --entitlements "$ent" "$f" || die "codesign (Developer ID) gagal: $f"
+  else
+    codesign --force -s - --options runtime --entitlements "$ent" "$f" \
+      || die "codesign ad-hoc gagal: $f"
+  fi
+}
+
 log "Codesign executable/dylib di Contents/MacOS dan Contents/Resources/bin..."
 # -perm -111 juga mencakup .dylib conda (mode 755): semuanya harus bertanda
 # tangan supaya Gatekeeper/notarisasi tidak menemukan nested code tanpa tanda.
 while IFS= read -r -d '' f; do
   sign_code "$f"
 done < <(find "${HELPER_DIRS[@]}" -type f \( -perm -111 -o -name '*.dylib' \) -print0)
-sign_code "$APP"
+
+# App Extension (Widget/Share) harus ditandatangani SEBELUM app induk, dengan
+# entitlements App Group masing-masing. Tanpa ini containerURL App Group = nil
+# dan widget/share tidak bisa bertukar data.
+if [ -d "$APP/Contents/PlugIns" ]; then
+  while IFS= read -r -d '' appex; do
+    case "$(basename "$appex")" in
+      GettoWidgets.appex) ent="$ROOT/Getto/Widget/GettoWidgets.entitlements" ;;
+      GettoShare.appex) ent="$ROOT/Getto/ShareExtension/GettoShare.entitlements" ;;
+      *) ent="" ;;
+    esac
+    if [ -n "$ent" ]; then
+      log "Codesign extension: $(basename "$appex")"
+      sign_with_entitlements "$appex" "$ent"
+    else
+      sign_code "$appex"
+    fi
+  done < <(find "$APP/Contents/PlugIns" -type d -name '*.appex' -print0)
+fi
+
+sign_with_entitlements "$APP" "$ROOT/Getto/Getto.entitlements"
 
 log "Verifikasi tanda tangan..."
 while IFS= read -r -d '' f; do

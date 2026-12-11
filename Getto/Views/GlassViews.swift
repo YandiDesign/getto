@@ -13,8 +13,12 @@ import AppKit
 /// Cache font. `NSFont.preferredFont` + UserDefaults dipanggil puluhan kali
 /// per kartu pada tiap render; tanpa cache ini main thread sibuk dan drag
 /// terasa tersendat. Kunci menyertakan skala UI agar perubahan skala berlaku.
-private let gettoFontCacheLock = NSLock()
-private var gettoFontCache: [String: Font] = [:]
+/// Cache dibungkus objek Sendable; semua aksesnya di bawah `lock`.
+private final class FontCache: @unchecked Sendable {
+    let lock = NSLock()
+    var values: [String: Font] = [:]
+}
+private let gettoFontCache = FontCache()
 
 func gettoFont(_ size: CGFloat,
                weight: Font.Weight = .regular,
@@ -22,12 +26,12 @@ func gettoFont(_ size: CGFloat,
     let raw = UserDefaults.standard.object(forKey: "getto.uiScale") as? Double ?? 1.0
     let scale = min(2.0, max(0.75, raw))
     let key = "\(size)|\(weight)|\(design)|\(scale)"
-    gettoFontCacheLock.lock()
-    if let cached = gettoFontCache[key] {
-        gettoFontCacheLock.unlock()
+    gettoFontCache.lock.lock()
+    if let cached = gettoFontCache.values[key] {
+        gettoFontCache.lock.unlock()
         return cached
     }
-    gettoFontCacheLock.unlock()
+    gettoFontCache.lock.unlock()
 
     let style: NSFont.TextStyle
     switch size {
@@ -45,10 +49,10 @@ func gettoFont(_ size: CGFloat,
     let base = NSFont.preferredFont(forTextStyle: style).pointSize
     let pt = max(9, (base * scale).rounded(.toNearestOrAwayFromZero))
     let font = Font.system(size: pt, weight: weight, design: design)
-    gettoFontCacheLock.lock()
-    if gettoFontCache.count > 256 { gettoFontCache.removeAll() }
-    gettoFontCache[key] = font
-    gettoFontCacheLock.unlock()
+    gettoFontCache.lock.lock()
+    if gettoFontCache.values.count > 256 { gettoFontCache.values.removeAll() }
+    gettoFontCache.values[key] = font
+    gettoFontCache.lock.unlock()
     return font
 }
 

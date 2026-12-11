@@ -531,13 +531,15 @@ scripts/          # fetch-binaries.sh, build.sh, make-dmg.sh, notarize.sh
 
 ## Batasan yang diketahui
 
-- **HTTP/2 dan HTTP/3** belum didukung: mesin `aria2c` hanya berbicara
-  HTTP/1.1. Sebagian besar server tetap melayani 1.1, jadi unduhan tetap jalan.
+- **HTTP/2 dan HTTP/3** tersedia opsional lewat engine URLSession
+  (Pengaturan → Unduhan → *Engine URLSession untuk HTTP(S)*). Default tetap
+  `aria2c` yang hanya berbicara HTTP/1.1; FTP/SFTP/torrent selalu aria2.
 - **Safari** memerlukan Safari 16.4+ dan konversi bundel via Xcode
   (`safari-web-extension-converter`); tanpa native messaging, pengiriman dari
   Safari memakai HTTP lokal atau skema `getto://`.
-- **Widget, Share Extension, dan Focus filter** belum disertakan (butuh target
-  Xcode tambahan). Shortcuts/Spotlight dan URL scheme sudah tersedia.
+- **Widget & Share Extension** sudah disertakan (App Group
+  `group.com.getto.app`). **Focus filter** belum ada. Shortcuts/Spotlight dan
+  URL scheme tetap tersedia.
 - Binary `aria2c` tidak punya rilis resmi static macOS; diambil dari
   conda-forge (atau build dari source — butuh clang).
 - Notarisasi Apple butuh akun Developer (opsional) — lihat bagian

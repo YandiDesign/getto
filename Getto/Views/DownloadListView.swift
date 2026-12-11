@@ -436,9 +436,12 @@ struct DownloadListView: View {
     private func dropRow(_ providers: [NSItemProvider], into targetID: UUID) -> Bool {
         UiFreeze.shared.end()
         guard let provider = providers.first else { return false }
+        // Bungkus bound method MainActor agar tidak ditangkap langsung oleh
+        // closure @Sendable milik NSItemProvider.
+        let move = UncheckedBox(actions.move)
         provider.loadObject(ofClass: NSString.self) { object, _ in
             guard let id = object as? String, let dragged = UUID(uuidString: id) else { return }
-            DispatchQueue.main.async { actions.move(dragged, before: targetID) }
+            DispatchQueue.main.async { move.value(dragged, targetID) }
         }
         return true
     }
@@ -1708,7 +1711,9 @@ final class DownloadRowActions {
     /// QueueManager terisolasi MainActor. Aksi baris dipanggil dari View yang
     /// tidak selalu terisolasi, jadi dispatch ke aktor itu di sini.
     private func act(_ body: @escaping @MainActor () -> Void) {
-        Task { @MainActor in body() }
+        // body non-Sendable; bungkus agar aman ditangkap Task @Sendable.
+        let box = UncheckedBox(body)
+        Task { @MainActor in box.value() }
     }
 
     func pause(_ id: UUID) { act { if let item = self.resolved(id) { self.queue.pause(item) } } }

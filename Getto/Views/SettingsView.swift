@@ -270,6 +270,9 @@ struct SettingsView: View {
                         value: $vm.settings.maxConcurrentDownloads, range: 1...10)
                 stepper(String(format: tr("settings.segments", "Segmen per file: %d"), vm.settings.segmentsPerDownload),
                         value: $vm.settings.segmentsPerDownload, range: 1...16)
+                Toggle(tr("settings.useURLSession", "Engine URLSession untuk HTTP(S) (HTTP/2–3)"),
+                       isOn: $vm.settings.useURLSessionEngine)
+                note(tr("settings.useURLSessionNote", "HTTP/2 otomatis dan HTTP/3 bila server mendukung. FTP, SFTP, torrent, dan batas kecepatan per item tetap memakai aria2."))
             }
 
             SettingsCard(tr("settings.section.retries", "Percobaan ulang"), icon: "arrow.clockwise") {

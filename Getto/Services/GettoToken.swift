@@ -17,22 +17,23 @@ enum GettoToken {
         return base.appendingPathComponent("Getto/http-token")
     }()
 
-    private static let lock = NSLock()
-    private static let issuedAtLock = NSLock()
-    private static var _issuedAt: Date?
-
-    /// Cache token di memori. Tanpa ini setiap request HTTP lokal membaca file
-    /// + `flock` lagi (polling takeover tiap 500 ms). Cache dibuang saat file
-    /// berubah (mtime beda) atau saat token dirotasi.
-    private static let cacheLock = NSLock()
-    private static var cachedToken: String?
-    private static var cachedMTime: Date?
+    /// State global dibungkus objek Sendable; setiap field dilindungi lock
+    /// masing-masing (static var mutable langsung tidak concurrency-safe).
+    private final class TokenState: @unchecked Sendable {
+        let lock = NSLock()
+        let issuedAtLock = NSLock()
+        var issuedAt: Date?
+        let cacheLock = NSLock()
+        var cachedToken: String?
+        var cachedMTime: Date?
+    }
+    private static let state = TokenState()
 
     /// Kapan token yang sedang dipakai dibuat (di proses ini). Bila token
     /// dibuat proses lain, metadata file dipakai sebagai perkiraan.
     static var issuedAt: Date? {
-        issuedAtLock.lock(); defer { issuedAtLock.unlock() }
-        if let known = _issuedAt { return known }
+        state.issuedAtLock.lock(); defer { state.issuedAtLock.unlock() }
+        if let known = state.issuedAt { return known }
         guard let raw = try? String(contentsOf: tokenURL, encoding: .utf8),
               isValid(raw) else { return nil }
         let attrs = try? FileManager.default.attributesOfItem(atPath: tokenURL.path)
@@ -48,8 +49,8 @@ enum GettoToken {
     /// Token saat ini. Buat sekali bila belum ada.
     static var current: String {
         if let existing = read() { return existing }
-        lock.lock()
-        defer { lock.unlock() }
+        state.lock.lock()
+        defer { state.lock.unlock() }
         return withLockedFile { fd in
             // Baca ulang SETELAH mengambil file lock: proses lain mungkin baru
             // saja membuat token mientras kita menunggu.
@@ -64,8 +65,8 @@ enum GettoToken {
     /// Mengembalikan token baru.
     @discardableResult
     static func rotate() -> String {
-        lock.lock()
-        defer { lock.unlock() }
+        state.lock.lock()
+        defer { state.lock.unlock() }
         return withLockedFile { fd in
             let token = makeToken()
             write(token, to: fd)
@@ -87,27 +88,27 @@ enum GettoToken {
     static func read() -> String? {
         let attrs = try? FileManager.default.attributesOfItem(atPath: tokenURL.path)
         let mtime = attrs?[.modificationDate] as? Date
-        cacheLock.lock()
-        if let token = cachedToken, let mtime, cachedMTime == mtime {
-            cacheLock.unlock()
+        state.cacheLock.lock()
+        if let token = state.cachedToken, let mtime, state.cachedMTime == mtime {
+            state.cacheLock.unlock()
             return token
         }
-        cacheLock.unlock()
+        state.cacheLock.unlock()
         let token = withLockedFile(exclusive: false) { fd in readLocked(fd) }
         if let token {
-            cacheLock.lock()
-            cachedToken = token
-            cachedMTime = mtime
-            cacheLock.unlock()
+            state.cacheLock.lock()
+            state.cachedToken = token
+            state.cachedMTime = mtime
+            state.cacheLock.unlock()
         }
         return token
     }
 
     private static func invalidateCache() {
-        cacheLock.lock()
-        cachedToken = nil
-        cachedMTime = nil
-        cacheLock.unlock()
+        state.cacheLock.lock()
+        state.cachedToken = nil
+        state.cachedMTime = nil
+        state.cacheLock.unlock()
     }
 
     // MARK: - File lock lintas-proses
@@ -216,9 +217,9 @@ enum GettoToken {
     }
 
     private static func recordIssuedAt() {
-        issuedAtLock.lock()
-        _issuedAt = Date()
-        issuedAtLock.unlock()
+        state.issuedAtLock.lock()
+        state.issuedAt = Date()
+        state.issuedAtLock.unlock()
     }
 
     private static func makeToken() -> String {

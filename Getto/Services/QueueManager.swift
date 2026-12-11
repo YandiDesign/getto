@@ -4,6 +4,7 @@ import Combine
 import Network
 import Security
 import IOKit.ps
+import WidgetKit
 
 /// Jalankan blok di actor yang sama tanpa melintasi batas async. Dipakai
 /// di dalam class @MainActor supaya `inout` akses ke `items` tidak melewati
@@ -14,7 +15,8 @@ private func mainRun<T>(_ body: () -> T) -> T { body() }
 /// Penghenti sementara update UI antrean (dipakai saat drag reorder).
 /// Sengaja BUKAN ObservableObject dan tanpa @Published: mengubah nilai di sini
 /// tidak boleh memicu render SwiftUI, kalau tidak drag justru tersendat.
-final class UiFreeze {
+final class UiFreeze: @unchecked Sendable {
+    // Semua state dilindungi `lock`.
     static let shared = UiFreeze()
     private let lock = NSLock()
     private var _frozen = false
@@ -200,6 +202,9 @@ final class QueueManager: ObservableObject {
             engineHealth = .failed
             engineError = NSLocalizedString("engine.unavailable", value: "Mesin unduh tidak dapat dijalankan. Periksa instalasi Getto lalu coba lagi.", comment: "")
             NotificationService.shared.notifyFailed(fileName: "Getto", reason: engineError ?? "")
+            // Polling tetap harus jalan: item HTTP yang memakai URLSession
+            // tidak bergantung pada aria2 dan tetap perlu dipantau.
+            if pollTimer == nil { startPolling() }
             scheduleEngineRetry()
         }
     }
@@ -363,6 +368,7 @@ final class QueueManager: ObservableObject {
         torrentPrepareTasks.removeAll()
         for task in mediaTasks.values { task.cancel() }
         mediaTasks.removeAll()
+        URLSessionEngine.shared.cancelAll()
         aria2.shutdown()
         LocalHTTPServer.shared.stop()
         EngineProcessManager.shared.terminateAll()
@@ -898,12 +904,12 @@ final class QueueManager: ObservableObject {
                     for (k, v) in self.effectiveHeaders(for: item) {
                         request.setValue(v, forHTTPHeaderField: k)
                     }
-                    let (tmp, response) = try await URLSession.shared.download(for: request)
+                    let (tmp, expectedLength) = try await Self.downloadTemporary(request)
                     // Metadata .torrent itu kecil; tolak halaman HTML/hasil aneh.
                     let maxTorrentBytes: Int64 = 20 * 1024 * 1024
                     let size = ((try? FileManager.default.attributesOfItem(atPath: tmp.path))?[.size] as? NSNumber)?.int64Value ?? 0
                     guard size > 0, size <= maxTorrentBytes,
-                          response.expectedContentLength <= maxTorrentBytes else {
+                          expectedLength <= maxTorrentBytes else {
                         try? FileManager.default.removeItem(at: tmp)
                         throw EngineError.userFriendly(
                             NSLocalizedString("err.torrentFile", value: "File torrent tidak valid atau terlalu besar.", comment: ""))
@@ -1036,16 +1042,37 @@ final class QueueManager: ObservableObject {
         }
     }
 
-    /// Jalankan satu request probe dengan delegate yang mencatat masalah sertifikat.
-    private func probeRequest(_ request: URLRequest) async -> (Data, URLResponse?, String?) {
+    /// Hasil probe yang Sendable (HTTPURLResponse sendiri bukan Sendable dan
+    /// tidak boleh menyeberang dari konteks nonisolated ke MainActor).
+    private struct ProbeResponse: Sendable {
+        var statusCode: Int
+        var headers: [String: String]
+        var certificateWarning: String?
+
+        func value(_ name: String) -> String? {
+            headers.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
+        }
+    }
+
+    /// Jalankan satu request probe dengan delegate yang mencatat masalah
+    /// sertifikat. Sengaja nonisolated: URLSession tidak perlu MainActor dan
+    /// hasilnya sudah Sendable.
+    nonisolated private func probeRequest(_ request: URLRequest) async -> ProbeResponse? {
         let delegate = TrustWarningDelegate()
         let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         do {
-            let (data, response) = try await session.data(for: request)
-            return (data, response, delegate.warning)
+            let (_, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { return nil }
+            var headers: [String: String] = [:]
+            for (key, value) in http.allHeaderFields {
+                if let k = key as? String, let v = value as? String { headers[k] = v }
+            }
+            return ProbeResponse(statusCode: http.statusCode, headers: headers,
+                                 certificateWarning: delegate.warning)
         } catch {
-            return (Data(), nil, delegate.warning)
+            return ProbeResponse(statusCode: 0, headers: [:],
+                                 certificateWarning: delegate.warning)
         }
     }
 
@@ -1113,9 +1140,9 @@ final class QueueManager: ObservableObject {
         head.timeoutInterval = 10
         for (k, v) in headers { head.setValue(v, forHTTPHeaderField: k) }
         let headResult = await probeRequest(head)
-        if let http = headResult.1 as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+        if let http = headResult, (200...299).contains(http.statusCode) {
             var info = probeInfoFromHeaders(http, fallbackURL: urlString)
-            info.certificateWarning = headResult.2
+            info.certificateWarning = http.certificateWarning
             if info.fileName != nil || info.totalBytes > 0 { return info }
         }
         // Fallback: GET 1 byte pertama — hanya header responsnya yang dibaca.
@@ -1127,34 +1154,34 @@ final class QueueManager: ObservableObject {
         get.setValue("bytes=0-0", forHTTPHeaderField: "Range")
         for (k, v) in headers { get.setValue(v, forHTTPHeaderField: k) }
         let getResult = await probeRequest(get)
-        guard let http = getResult.1 as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            return ProbeInfo(certificateWarning: getResult.2 ?? headResult.2)
+        guard let http = getResult, (200...299).contains(http.statusCode) else {
+            return ProbeInfo(certificateWarning: getResult?.certificateWarning ?? headResult?.certificateWarning)
         }
         var info = probeInfoFromHeaders(http, fallbackURL: urlString)
-        info.certificateWarning = getResult.2 ?? headResult.2
+        info.certificateWarning = getResult?.certificateWarning ?? headResult?.certificateWarning
         return info
     }
 
-    private func probeInfoFromHeaders(_ http: HTTPURLResponse, fallbackURL: String) -> ProbeInfo {
+    private func probeInfoFromHeaders(_ http: ProbeResponse, fallbackURL: String) -> ProbeInfo {
         var total: Int64 = 0
-        if let len = http.value(forHTTPHeaderField: "Content-Length"), let n = Int64(len), n > 0 {
+        if let len = http.value("Content-Length"), let n = Int64(len), n > 0 {
             total = n
-        } else if let cr = http.value(forHTTPHeaderField: "Content-Range"),
+        } else if let cr = http.value("Content-Range"),
                   let slash = cr.split(separator: "/").last, let n = Int64(slash), n > 0 {
             total = n // "bytes 0-0/12345" → 12345
         }
         var name: String? = nil
-        if let cd = http.value(forHTTPHeaderField: "Content-Disposition") {
+        if let cd = http.value("Content-Disposition") {
             name = QueueManager.filenameFromContentDisposition(cd)
         }
         // Server yang menjawab 206 jelas mendukung range; selain itu baca
         // Accept-Ranges. Nilai nil = tidak diketahui (jangan memblokir resume).
-        let acceptRanges = http.value(forHTTPHeaderField: "Accept-Ranges")?.lowercased()
+        let acceptRanges = http.value("Accept-Ranges")?.lowercased()
         let accepts: Bool? = http.statusCode == 206 ? true
             : acceptRanges.map { $0.contains("bytes") }
         return ProbeInfo(fileName: name, totalBytes: total,
-                         etag: http.value(forHTTPHeaderField: "ETag"),
-                         lastModified: http.value(forHTTPHeaderField: "Last-Modified"),
+                         etag: http.value("ETag"),
+                         lastModified: http.value("Last-Modified"),
                          acceptsRanges: accepts)
     }
 
@@ -1206,6 +1233,32 @@ final class QueueManager: ObservableObject {
             }
         }
         if changed { save() }
+    }
+
+    /// Unduh file kecil (mis. `.torrent`) di konteks nonisolated. URLResponse
+    /// tidak dikembalikan karena bukan Sendable.
+    nonisolated private static func downloadTemporary(_ request: URLRequest) async throws -> (fileURL: URL, expectedLength: Int64) {
+        let (url, response) = try await URLSession.shared.download(for: request)
+        return (url, response.expectedContentLength)
+    }
+
+    /// Baca beberapa KB pertama respons di konteks nonisolated (untuk deteksi
+    /// halaman tantangan). Mengembalikan status + cuplikan teks.
+    nonisolated private static func fetchSnippet(_ request: URLRequest, limit: Int) async -> (statusCode: Int, snippet: String)? {
+        do {
+            let (bytes, response) = try await URLSession.shared.bytes(for: request)
+            guard let http = response as? HTTPURLResponse else { return nil }
+            var data = Data()
+            var count = 0
+            for try await byte in bytes {
+                data.append(byte)
+                count += 1
+                if count >= limit { break }
+            }
+            return (http.statusCode, String(data: data, encoding: .utf8) ?? "")
+        } catch {
+            return nil
+        }
     }
 
     /// Apakah item sudah punya data parsial di disk (untuk validasi resume).
@@ -1305,9 +1358,13 @@ final class QueueManager: ObservableObject {
         }
         items[idx].status = .paused
         if let gid = items[idx].engineId {
-            Task {
-                do { try await self.aria2.pause(engineId: gid) }
-                catch { Logger.log("pause \(gid): \(error)") }
+            if URLSessionEngine.isEngineID(gid) {
+                Task { try? await URLSessionEngine.shared.pause(engineId: gid) }
+            } else {
+                Task {
+                    do { try await self.aria2.pause(engineId: gid) }
+                    catch { Logger.log("pause \(gid): \(error)") }
+                }
             }
         }
         save()
@@ -1325,8 +1382,13 @@ final class QueueManager: ObservableObject {
             items[idx].errorMessage = nil
             save()
             Task {
-                do { try await self.aria2.resume(engineId: gid) }
-                catch {
+                do {
+                    if URLSessionEngine.isEngineID(gid) {
+                        try await URLSessionEngine.shared.resume(engineId: gid)
+                    } else {
+                        try await self.aria2.resume(engineId: gid)
+                    }
+                } catch {
                     Logger.log("resume \(gid): \(error)")
                     mainRun { self.requeue(item.id) }
                 }
@@ -1352,7 +1414,11 @@ final class QueueManager: ObservableObject {
             // Batalkan dulu, baru isi slot antrean agar tidak ada dua unduhan
             // aktif menulis path yang sama.
             Task { @MainActor in
-                try? await self.aria2.cancel(engineId: staleGID)
+                if URLSessionEngine.isEngineID(staleGID) {
+                    try? await URLSessionEngine.shared.cancel(engineId: staleGID)
+                } else {
+                    try? await self.aria2.cancel(engineId: staleGID)
+                }
                 self.launchNextIfNeeded()
             }
         } else {
@@ -1372,6 +1438,7 @@ final class QueueManager: ObservableObject {
     func cancel(_ targets: [DownloadItem], deleteFiles: Bool, preserveHistory: Bool = false) {
         guard !targets.isEmpty else { return }
         var gidsToCancel: [String] = []
+        var urlSessionGIDsToCancel: [String] = []
         var pathsToDelete: [String] = []
         var mediaProcessesToStop: [Process] = []
         for target in targets {
@@ -1393,7 +1460,13 @@ final class QueueManager: ObservableObject {
             if let proc = mediaProcesses.removeValue(forKey: items[idx].id) {
                 mediaProcessesToStop.append(proc)
             }
-            if let gid = items[idx].engineId { gidsToCancel.append(gid) }
+            if let gid = items[idx].engineId {
+                if URLSessionEngine.isEngineID(gid) {
+                    urlSessionGIDsToCancel.append(gid)
+                } else {
+                    gidsToCancel.append(gid)
+                }
+            }
             if deleteFiles { pathsToDelete.append(items[idx].destinationPath) }
             let removedID = items[idx].id
             KeychainStore.deleteItemHeaders(for: removedID)
@@ -1409,14 +1482,16 @@ final class QueueManager: ObservableObject {
         // Jangan hapus berkasSelagi aria2 masih menulis: tunggu cancel selesai,
         // baru pindahkan ke Sampah (mencegah file ter-recreate/terpotong).
         let gids = gidsToCancel
+        let urlGids = urlSessionGIDsToCancel
         let paths = pathsToDelete
         let procs = mediaProcessesToStop
-        if !gids.isEmpty || !paths.isEmpty || !procs.isEmpty {
+        if !gids.isEmpty || !urlGids.isEmpty || !paths.isEmpty || !procs.isEmpty {
             Task {
                 // yt-dlp/ffmpeg bisa masih menulis file saat `terminate()`
                 // dikirim. Tunggu benar-benar keluar sebelum menyentuh disk.
                 await EngineProcessManager.shared.waitUntilTerminated(procs)
                 for gid in gids { try? await self.aria2.cancel(engineId: gid) }
+                for gid in urlGids { try? await URLSessionEngine.shared.cancel(engineId: gid) }
                 if deleteFiles {
                     for path in paths { QueueManager.deleteFromDisk(path) }
                 }
@@ -1585,11 +1660,17 @@ final class QueueManager: ObservableObject {
         // Video/audio memakai yt-dlp dan TIDAK bergantung pada aria2. Sebelum
         // hardening, guard `aria2.isRunning` memblokir SEMUA item — termasuk
         // video — sehingga antrean media tetap "queued" ketika aria2 gagal.
-        func needsAria2(_ kind: DownloadKind) -> Bool {
-            kind != .video && kind != .audio
+        func needsAria2(_ item: DownloadItem) -> Bool {
+            if item.kind == .video || item.kind == .audio { return false }
+            // HTTP(S) yang diarahkan ke URLSession tidak butuh aria2.
+            if item.kind == .http, settings.useURLSessionEngine {
+                let scheme = URL(string: item.urlString)?.scheme?.lowercased() ?? ""
+                if scheme == "http" || scheme == "https" { return false }
+            }
+            return true
         }
         let aria2Ready = aria2.isRunning
-        if !aria2Ready, items.contains(where: { $0.status == .queued && needsAria2($0.kind) }) {
+        if !aria2Ready, items.contains(where: { $0.status == .queued && needsAria2($0) }) {
             Task { await start() }
         }
         let maxC = effectiveMaxConcurrentDownloads
@@ -1599,7 +1680,7 @@ final class QueueManager: ObservableObject {
             let candidates = items.indices.filter {
                 guard items[$0].status == .queued,
                       items[$0].startAt == nil || items[$0].startAt! <= Date() else { return false }
-                return aria2Ready || !needsAria2(items[$0].kind)
+                return aria2Ready || !needsAria2(items[$0])
             }
             guard let idx = candidates.min(by: {
                 let a = items[$0], b = items[$1]
@@ -1692,7 +1773,9 @@ final class QueueManager: ObservableObject {
         var activeGids: [String] = []
         for i in items.indices where ids.contains(items[i].id) {
             items[i].speedLimitKBps = max(0, kbps)
-            if let gid = items[i].engineId, !items[i].isMedia { activeGids.append(gid) }
+            // URLSession tidak punya throttle per task; abaikan gid-nya.
+            if let gid = items[i].engineId, !items[i].isMedia,
+               !URLSessionEngine.isEngineID(gid) { activeGids.append(gid) }
         }
         save()
         let gids = activeGids
@@ -1798,7 +1881,6 @@ final class QueueManager: ObservableObject {
     }
 
     private func launchHTTP(item: DownloadItem) async throws {
-        try await aria2.ensureRunning(settings: settings)
         // Tunggu probe (single flight, instan bila sudah selesai) lalu pakai
         // nama/ukuran final agar `out` aria2 tepat (mis. nama asli GDrive).
         if let probe = probeTasks[item.id] {
@@ -1850,27 +1932,48 @@ final class QueueManager: ObservableObject {
         if !hasEnoughDiskSpace(available: availableDiskSpace(atPath: dir), required: remaining) {
             throw EngineError.userFriendly(NSLocalizedString("err.diskfull", value: "Disk penuh. Bebaskan ruang lalu coba lagi.", comment: ""))
         }
-        // Segmentasi dinamis: file kecil tidak perlu 16 koneksi; server tanpa
-        // dukungan Range otomatis jatuh ke satu koneksi.
-        let requestedSegments = fresh.acceptsRanges == false ? 1 : settings.segmentsPerDownload
-        let tuning = dynamicSegmentation(totalBytes: fresh.totalBytes, requested: requestedSegments)
-        let gid = try await aria2.add(
-            urlString: fresh.urlString,
-            fileName: (fresh.destinationPath as NSString).lastPathComponent,
-            destinationDirectory: dir,
-            segments: tuning.segments,
-            headers: effectiveHeaders(for: fresh),
-            checksum: ExpectedChecksum.parse(fresh.expectedChecksum),
-            minSplitSize: tuning.minSplitSize,
-            mirrors: fresh.mirrorURLs
-        )
+        // HTTP(S) bisa memakai URLSession (HTTP/2–3) bila diaktifkan. FTP/SFTP
+        // dan torrent tetap aria2.
+        let scheme = URL(string: fresh.urlString)?.scheme?.lowercased() ?? ""
+        let usesURLSession = settings.useURLSessionEngine
+            && (scheme == "http" || scheme == "https")
+        let gid: String
+        if usesURLSession {
+            gid = try await URLSessionEngine.shared.add(
+                urlString: fresh.urlString,
+                fileName: (fresh.destinationPath as NSString).lastPathComponent,
+                destinationDirectory: dir,
+                segments: 1,
+                headers: effectiveHeaders(for: fresh),
+                checksum: ExpectedChecksum.parse(fresh.expectedChecksum),
+                minSplitSize: 0,
+                mirrors: fresh.mirrorURLs
+            )
+        } else {
+            try await aria2.ensureRunning(settings: settings)
+            // Segmentasi dinamis: file kecil tidak perlu 16 koneksi; server tanpa
+            // dukungan Range otomatis jatuh ke satu koneksi.
+            let requestedSegments = fresh.acceptsRanges == false ? 1 : settings.segmentsPerDownload
+            let tuning = dynamicSegmentation(totalBytes: fresh.totalBytes, requested: requestedSegments)
+            gid = try await aria2.add(
+                urlString: fresh.urlString,
+                fileName: (fresh.destinationPath as NSString).lastPathComponent,
+                destinationDirectory: dir,
+                segments: tuning.segments,
+                headers: effectiveHeaders(for: fresh),
+                checksum: ExpectedChecksum.parse(fresh.expectedChecksum),
+                minSplitSize: tuning.minSplitSize,
+                mirrors: fresh.mirrorURLs
+            )
+        }
         mainRun {
             if let idx = self.items.firstIndex(where: { $0.id == item.id }) {
                 self.items[idx].engineId = gid
                 self.save()
             }
         }
-        if fresh.speedLimitKBps > 0 {
+        // Throttle per item tidak tersedia di URLSession.
+        if fresh.speedLimitKBps > 0 && !usesURLSession {
             try? await aria2.setSpeedLimit(engineId: gid, kbps: fresh.speedLimitKBps)
         }
     }
@@ -1906,7 +2009,7 @@ final class QueueManager: ObservableObject {
             var request = URLRequest(url: remoteURL)
             request.timeoutInterval = 20
             for (k, v) in effectiveHeaders(for: item) { request.setValue(v, forHTTPHeaderField: k) }
-            let (tmp, _) = try await URLSession.shared.download(for: request)
+            let (tmp, _) = try await Self.downloadTemporary(request)
             gid = try await aria2.addTorrent(source: .torrentFile(tmp),
                                             destinationDirectory: (item.destinationPath as NSString).deletingLastPathComponent,
                                             selectedIndexes: selected, downloadLimitKBps: dlLimit)
@@ -1941,6 +2044,7 @@ final class QueueManager: ObservableObject {
         // pembeda nomor urut agar setiap item punya nama sendiri.
         let sameURLCount = items.filter { $0.id != item.id && $0.urlString == item.urlString }.count
         let outputSuffix = sameURLCount == 0 ? "" : " (\(sameURLCount + 1))"
+        let mediaItemID = item.id
         let file = try await MediaEngine.shared.download(
             urlString: item.urlString, options: opts, destinationDirectory: dir,
             subtitleLangs: subtitleLangs,
@@ -1951,17 +2055,23 @@ final class QueueManager: ObservableObject {
             headers: effectiveHeaders(for: item),
             cookiesFromBrowser: settings.cookiesFromBrowser,
             proxy: settings.proxyEnabled ? settings.proxyAddress : nil,
-            processHandler: { [weak self] proc in self?.mediaProcesses[item.id] = proc }
-        ) { [weak self] downloaded, total, speed, phase in
+            processHandler: { @Sendable [weak self] proc in
+                // Process bukan Sendable; bungkus dan pindahkan ke MainActor
+                // sebelum menyentuh state QueueManager.
+                let box = UncheckedBox(proc)
+                let owner = self
+                Task { @MainActor in owner?.mediaProcesses[mediaItemID] = box.value }
+            }
+        ) { @Sendable [weak self] downloaded, total, speed, phase in
             guard let strongSelf = self else { return }
             DispatchQueue.main.async {
-                guard let idx = strongSelf.items.firstIndex(where: { $0.id == item.id }) else { return }
+                guard let idx = strongSelf.items.firstIndex(where: { $0.id == mediaItemID }) else { return }
                 // Throttle ~5 Hz: progres tetap mulus, main thread tidak banjir.
                 let now = Date()
-                if now.timeIntervalSince(strongSelf.lastMediaUIUpdate[item.id] ?? .distantPast) < 0.2 {
+                if now.timeIntervalSince(strongSelf.lastMediaUIUpdate[mediaItemID] ?? .distantPast) < 0.2 {
                     return
                 }
-                strongSelf.lastMediaUIUpdate[item.id] = now
+                strongSelf.lastMediaUIUpdate[mediaItemID] = now
                 // Satu assignment per tick: setiap mutasi elemen @Published
                 // memicu notifikasi dan render ulang seluruh daftar.
                 var updated = strongSelf.items[idx]
@@ -2069,14 +2179,21 @@ final class QueueManager: ObservableObject {
             // RPC per item tiap 0,5 dtk). Gagal → fallback per item.
             var batchStatuses: [String: EngineStatus] = [:]
             let activeGIDs = pollTargets.compactMap { $0.engineId }
-            if activeGIDs.count > 1 {
-                batchStatuses = (try? await aria2.statusBatch(engineIds: activeGIDs)) ?? [:]
+            // Hanya gid aria2 yang bisa di-batch; gid URLSession diambil lokal.
+            let ariaGIDs = activeGIDs.filter { !URLSessionEngine.isEngineID($0) }
+            if ariaGIDs.count > 1 {
+                batchStatuses = (try? await aria2.statusBatch(engineIds: ariaGIDs)) ?? [:]
             }
             for item in pollTargets {
                 do {
                     guard let gid = item.engineId else { continue }
                     let st: EngineStatus
-                    if let batched = batchStatuses[gid] {
+                    if URLSessionEngine.isEngineID(gid) {
+                        guard let single = try await URLSessionEngine.shared.status(engineId: gid) else {
+                            throw EngineError.rpcFailed("Status URLSession kosong.")
+                        }
+                        st = single
+                    } else if let batched = batchStatuses[gid] {
                         st = batched
                     } else {
                         guard let single = try await aria2.status(engineId: gid) else {
@@ -2317,7 +2434,11 @@ final class QueueManager: ObservableObject {
         guard items.indices.contains(index), let gid = items[index].engineId else { return }
         items[index].engineId = nil
         rpcFailCount.removeValue(forKey: gid)
-        Task { await self.aria2.discard(engineId: gid) }
+        if URLSessionEngine.isEngineID(gid) {
+            Task { try? await URLSessionEngine.shared.cancel(engineId: gid) }
+        } else {
+            Task { await self.aria2.discard(engineId: gid) }
+        }
     }
 
     /// Shutdown tertunda (dijadwalkan saat semua selesai, batal bila ada unduhan baru).
@@ -2388,22 +2509,9 @@ final class QueueManager: ObservableObject {
         req.setValue("bytes=0-8191", forHTTPHeaderField: "Range")
         for (k, v) in effectiveHeaders(for: item) { req.setValue(v, forHTTPHeaderField: k) }
         req.timeoutInterval = 15
-        do {
-            let (bytes, resp) = try await URLSession.shared.bytes(for: req)
-            guard let http = resp as? HTTPURLResponse,
-                  (http.statusCode == 403 || http.statusCode == 503) else { return false }
-            var data = Data()
-            var count = 0
-            for try await byte in bytes {
-                data.append(byte)
-                count += 1
-                if count >= 8192 { break }
-            }
-            let snippet = String(data: data, encoding: .utf8) ?? ""
-            return isCloudflareChallenge(statusCode: http.statusCode, bodySnippet: snippet)
-        } catch {
-            return false
-        }
+        guard let result = await Self.fetchSnippet(req, limit: 8192),
+              result.statusCode == 403 || result.statusCode == 503 else { return false }
+        return isCloudflareChallenge(statusCode: result.statusCode, bodySnippet: result.snippet)
     }
 
     /// Hasil verifikasi checksum. Membedakan "tidak cocok" (file boleh
@@ -2551,6 +2659,23 @@ final class QueueManager: ObservableObject {
     /// tiap 2 detik; cukup disimpan berkala.
     private var lastPersistedSignature: Int = 0
     private var lastSaveAt = Date.distantPast
+    private var lastWidgetSnapshotAt = Date.distantPast
+
+    /// Ringkasan untuk Widget (App Group). Dibatasi agar reload timeline
+    /// tidak dipanggil tiap tick polling.
+    private func publishWidgetSnapshot(force: Bool = false) {
+        let now = Date()
+        if !force, now.timeIntervalSince(lastWidgetSnapshotAt) < 5 { return }
+        lastWidgetSnapshotAt = now
+        let active = items.filter { $0.status == .downloading }
+        SharedInbox.writeSnapshot(.init(
+            active: active.count,
+            queued: items.filter { $0.status == .queued }.count,
+            completed: history.count,
+            speed: active.reduce(Int64(0)) { $0 + $1.speedBytesPerSec },
+            updatedAt: now))
+        WidgetCenter.shared.reloadAllTimelines()
+    }
 
     private func persistedSignature() -> Int {
         var h = Hasher()
@@ -2591,6 +2716,7 @@ final class QueueManager: ObservableObject {
                 self.lastPersistedSignature = self.persistedSignature()
                 self.lastSaveAt = Date()
                 self.store.saveQueue(self.items)
+                self.publishWidgetSnapshot()
             }
         }
         saveWorkItem = work
@@ -2604,6 +2730,7 @@ final class QueueManager: ObservableObject {
         lastPersistedSignature = persistedSignature()
         lastSaveAt = Date()
         self.store.saveQueue(items)
+        publishWidgetSnapshot(force: true)
     }
 
     /// Pindahkan salinan item selesai ke arsip riwayat (maks 500 entri).

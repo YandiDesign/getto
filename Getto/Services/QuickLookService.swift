@@ -4,16 +4,19 @@ import QuickLookUI
 
 /// Quick Look (panel pratinjau Space) untuk file hasil unduhan.
 /// Dipicu lewat monitor tombol Space (lihat AppDelegate) atau menu konteks.
-final class QuickLookService: NSObject, QLPreviewPanelDataSource {
+final class QuickLookService: NSObject, QLPreviewPanelDataSource, @unchecked Sendable {
     static let shared = QuickLookService()
 
+    /// Panel memanggil data source dari main thread, tetapi requirement
+    /// protokolnya nonisolated. Akses daftar dilindungi lock.
+    private let lock = NSLock()
     private var urls: [URL] = []
     private override init() { super.init() }
 
     /// Logika murni (bisa diuji): kapan Space boleh membuka pratinjau?
     /// - Hanya item selesai yang filenya ada.
     /// - Jangan rebut Space dari kolom teks (NSTextView) atau tombol/kontrol fokus (NSControl).
-    static func shouldPreview(item: DownloadItem?, firstResponder: NSResponder?) -> Bool {
+    nonisolated static func shouldPreview(item: DownloadItem?, firstResponder: NSResponder?) -> Bool {
         if firstResponder is NSTextView { return false }
         if firstResponder is NSControl { return false }
         // Torrent yang sedang seeding filenya sudah lengkap. `progress` bisa 0
@@ -24,10 +27,12 @@ final class QuickLookService: NSObject, QLPreviewPanelDataSource {
     }
 
     /// Tampilkan/sembunyikan panel. Kembalikan false bila tak ada file valid.
+    @MainActor
     @discardableResult
-    func toggle(urls: [URL]) -> Bool {        let valid = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
+    func toggle(urls: [URL]) -> Bool {
+        let valid = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
         guard !valid.isEmpty else { return false }
-        self.urls = valid
+        lock.withLock { self.urls = valid }
         guard let panel = QLPreviewPanel.shared() else { return false }
         panel.dataSource = self
         panel.reloadData()
@@ -42,11 +47,11 @@ final class QuickLookService: NSObject, QLPreviewPanelDataSource {
     // MARK: - QLPreviewPanelDataSource
 
     func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int {
-        urls.count
+        lock.withLock { urls.count }
     }
 
     func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> QLPreviewItem! {
-        urls[index] as NSURL
+        lock.withLock { urls[index] as NSURL }
     }
 }
 

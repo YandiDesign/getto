@@ -1,9 +1,18 @@
 import Foundation
 import Darwin
 
+/// Kotak pembawa nilai non-Sendable ke closure `@Sendable` ketika aksesnya
+/// sudah diserialkan di tempat lain. Sengaja sempit: jangan menyimpan state
+/// yang bisa diubah di dalamnya.
+final class UncheckedBox<T>: @unchecked Sendable {
+    let value: T
+    init(_ value: T) { self.value = value }
+}
+
 /// Pastikan sebuah aksi (biasanya `cont.resume`) hanya terjadi satu kali,
 /// walau dipicu dari termination handler, watchdog, dan jalur error sekaligus.
-final class OnceGuard {
+/// Akses `fired` dilindungi lock → aman dipakai lintas thread.
+final class OnceGuard: @unchecked Sendable {
     private let lock = NSLock()
     private var fired = false
 
@@ -28,6 +37,7 @@ private final class ProcessBox: @unchecked Sendable {
 /// `onStall` dipanggil tepat sekali setelah proses di-terminate; pemanggil
 /// memakainya untuk me-resume continuation dengan error yang jelas.
 private final class OutputWatchdog: @unchecked Sendable {
+    // Semua state dilindungi `lock`; `process` hanya dibaca.
     private let lock = NSLock()
     private let started = Date()
     private var lastOutput = Date()
@@ -95,7 +105,9 @@ private final class OutputWatchdog: @unchecked Sendable {
     }
 }
 
-final class EngineProcessManager {
+// Daftar proses dilindungi `lock`; pemanggilan Process sendiri aman dari
+// beberapa thread selama aksesnya diserialkan oleh pemilik proses.
+final class EngineProcessManager: @unchecked Sendable {
     static let shared = EngineProcessManager()
     private var running: [Process] = []
     private let lock = NSLock()
@@ -114,7 +126,7 @@ final class EngineProcessManager {
     /// karakter UTF-8 multibyte yang terbelah antar `availableData` tidak
     /// pernah di-decode terpisah. Baris unfinished disimpan sampai newline
     /// berikutnya (atau di-flush saat proses berakhir).
-    private final class LineBuffer {
+    private final class LineBuffer: @unchecked Sendable {
         private let lock = NSLock()
         private var pending = Data()
 
@@ -194,14 +206,17 @@ final class EngineProcessManager {
         p.standardOutput = pipe
         p.standardError = pipe
         let lineBuffer = LineBuffer()
-        var watchdog: OutputWatchdog?
-        if let onStall, idleTimeout != nil || maxRuntime != nil {
-            watchdog = OutputWatchdog(process: p, idleTimeout: idleTimeout,
-                                      maxRuntime: maxRuntime, onStall: onStall)
-        }
-        let emitLine: (String) -> Void = { line in
+        let watchdog: OutputWatchdog? = {
+            guard let onStall, idleTimeout != nil || maxRuntime != nil else { return nil }
+            return OutputWatchdog(process: p, idleTimeout: idleTimeout,
+                                  maxRuntime: maxRuntime, onStall: onStall)
+        }()
+        // Bungkus callback non-Sendable agar bisa ditangkap closure @Sendable
+        // milik FileHandle tanpa data race (callback hanya dipanggil serial).
+        let onLineBox = UncheckedBox(onLine)
+        let emitLine: @Sendable (String) -> Void = { line in
             watchdog?.noteOutput()
-            onLine?(line)
+            onLineBox.value?(line)
         }
         if onLine != nil {
             pipe.fileHandleForReading.readabilityHandler = { handle in
@@ -243,10 +258,11 @@ final class EngineProcessManager {
 
     /// Tambah handler terminasi tanpa menghapus cleanup internal `launch`.
     func addTerminationHandler(to process: Process, _ handler: @escaping (Process) -> Void) {
-        let previous = process.terminationHandler
+        let previousBox = UncheckedBox(process.terminationHandler)
+        let handlerBox = UncheckedBox(handler)
         process.terminationHandler = { proc in
-            previous?(proc)
-            handler(proc)
+            previousBox.value?(proc)
+            handlerBox.value(proc)
         }
     }
 
@@ -287,7 +303,7 @@ final class EngineProcessManager {
                 p.standardError = pipe
                 // Kuras pipe selama proses berjalan agar output besar (dump-json)
                 // tidak deadlock memenuhi buffer pipe 64KB.
-                final class OutputBox { var data = Data() }
+                final class OutputBox: @unchecked Sendable { var data = Data() }
                 let box = OutputBox()
                 let boxLock = NSLock()
                 pipe.fileHandleForReading.readabilityHandler = { handle in

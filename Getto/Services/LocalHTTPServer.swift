@@ -19,7 +19,10 @@ import Network
 /// - `Origin: null` dan Origin asing ditolak; Origin harus sama persis dengan
 ///   ID ekstensi yang terdaftar. Native Host tidak mengirim Origin, jadi
 ///   untuk jalur itu token yang menjadi pembuktian identitas.
-final class LocalHTTPServer {
+// Akses state internal (koneksi, rate limit, CORS) dilindungi `connectionLock`;
+// listener/queue hanya diubah dari queue serial. NWConnection aman dipakai
+// lintas thread untuk send/receive.
+final class LocalHTTPServer: @unchecked Sendable {
     static let shared = LocalHTTPServer()
     static let port: UInt16 = 17842
 
@@ -46,17 +49,20 @@ final class LocalHTTPServer {
 
     /// Alasan bind/listener gagal terakhir. Dipakai UI/diagnostik untuk
     /// membedakan "server tidak jalan" dari "server jalan tapi ditolak".
-    private static let startErrorLock = NSLock()
-    private static var _lastStartError: String?
+    private final class StartErrorState: @unchecked Sendable {
+        let lock = NSLock()
+        var value: String?
+    }
+    private static let startErrorState = StartErrorState()
     static var lastStartError: String? {
         get {
-            startErrorLock.lock(); defer { startErrorLock.unlock() }
-            return _lastStartError
+            startErrorState.lock.lock(); defer { startErrorState.lock.unlock() }
+            return startErrorState.value
         }
         set {
-            startErrorLock.lock()
-            _lastStartError = newValue
-            startErrorLock.unlock()
+            startErrorState.lock.lock()
+            startErrorState.value = newValue
+            startErrorState.lock.unlock()
         }
     }
 
@@ -362,6 +368,9 @@ final class LocalHTTPServer {
     // MARK: - Dispatch
 
     private func dispatch(_ conn: NWConnection, requestLine: String, headers: [String: String], body: Data) {
+        // Bungkus koneksi agar aman ditangkap closure @Sendable di main queue
+        // (NWConnection sendiri dirancang untuk dipakai lintas thread).
+        let connBox = UncheckedBox(conn)
         let parts = requestLine.split(separator: " ")
         let method = parts.count > 0 ? String(parts[0]).uppercased() : ""
         let target = parts.count > 1 ? String(parts[1]) : "/"
@@ -432,7 +441,7 @@ final class LocalHTTPServer {
                         "progress": item?.progress ?? 0,
                         "transport": "http"
                     ]
-                    self.respond(conn, status: item == nil ? 404 : 200, json: json)
+                    self.respond(connBox.value, status: item == nil ? 404 : 200, json: json)
                     return
                 }
                 let json: [String: Any] = [
@@ -443,7 +452,7 @@ final class LocalHTTPServer {
                     "failed": items.filter { $0.status == .failed }.count,
                     "history": QueueManager.shared.history.count
                 ]
-                self.respond(conn, status: 200, json: json)
+                self.respond(connBox.value, status: 200, json: json)
             }
             return
         }
@@ -512,23 +521,24 @@ final class LocalHTTPServer {
             // mem-poll /status?id= sebelum membatalkan unduhan Chrome aslinya.
             // Kerja main-actor dijadwalkan, TIDAK ditunggu dengan semaphore di
             // queue serial — jika tidak, /ping dan koneksi lain macet sampai 3s.
+            let outgoingHeaders = outHeaders
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
                 // Metadata hanya diterapkan ke item BARU di dalam addLinks:
                 // URL duplikat mengembalikan item lama yang mungkin sedang
                 // berjalan, dan mengganti nama/path-nya akan merusak unduhan.
                 let created = QueueManager.shared.addLinks(
-                    links, headers: outHeaders,
+                    links, headers: outgoingHeaders,
                     incomingFilename: filename, incomingFileSize: fileSize,
                     incomingPriority: priority)
                 let createdIDs = created.map { $0.id }
                 // Jangan log URL (bisa memuat token/query sensitif) atau header.
                 Logger.log("localhttp /add diterima")
-                self.respond(conn, status: 200, json: [
+                self.respond(connBox.value, status: 200, json: [
                     "ok": true, "transport": "http", "accepted": true,
                     "id": createdIDs.first?.uuidString ?? "",
                     "ids": createdIDs.map { $0.uuidString },
-                    "cookiesSent": !outHeaders.isEmpty,
+                    "cookiesSent": !outgoingHeaders.isEmpty,
                     "count": createdIDs.count
                 ])
             }
@@ -550,7 +560,7 @@ final class LocalHTTPServer {
                 if let target {
                     queue.cancel([target], deleteFiles: false, preserveHistory: true)
                 }
-                self.respond(conn, status: 200, json: [
+                self.respond(connBox.value, status: 200, json: [
                     "ok": target != nil, "transport": "http"
                 ])
             }

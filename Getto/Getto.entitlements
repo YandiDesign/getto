@@ -18,5 +18,10 @@
 	<true/>
 	<key>com.apple.security.automation.apple-events</key>
 	<true/>
+	<!-- Dibagi dengan Widget & Share Extension -->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.com.getto.app</string>
+	</array>
 </dict>
 </plist>

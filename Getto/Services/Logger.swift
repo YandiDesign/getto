@@ -9,8 +9,12 @@ import os
 /// (maks 512 KB, satu backup .log.1) setiap kali ditulis.
 enum Logger {
     private static let log = OSLog(subsystem: "com.getto.app", category: "getto")
-    private static var buffer: [String] = []
-    private static let lock = NSLock()
+    /// Buffer dibungkus objek Sendable; semua akses di bawah `lock`.
+    private final class BufferState: @unchecked Sendable {
+        let lock = NSLock()
+        var lines: [String] = []
+    }
+    private static let bufferState = BufferState()
     private static let maxLines = 1000
     private static let maxLogBytes = 512 * 1024
 
@@ -31,11 +35,13 @@ enum Logger {
         let safe = redact(message)
         // %{public}@ sebelumnya membocorkan isi ke log sistem; pakai private.
         os_log("%{private}@", log: log, safe)
-        lock.lock()
+        bufferState.lock.lock()
         let stamp = ISO8601DateFormatter().string(from: Date())
-        buffer.append("[\(stamp)] \(safe)")
-        if buffer.count > maxLines { buffer.removeFirst(buffer.count - maxLines) }
-        lock.unlock()
+        bufferState.lines.append("[\(stamp)] \(safe)")
+        if bufferState.lines.count > maxLines {
+            bufferState.lines.removeFirst(bufferState.lines.count - maxLines)
+        }
+        bufferState.lock.unlock()
     }
 
     /// Buang query/fragment dari URL dan nilai kunci sensitif dari teks.
@@ -88,8 +94,8 @@ enum Logger {
     }
 
     static func recentLines() -> String {
-        lock.lock(); defer { lock.unlock() }
-        return buffer.joined(separator: "\n")
+        bufferState.lock.lock(); defer { bufferState.lock.unlock() }
+        return bufferState.lines.joined(separator: "\n")
     }
 
     static var logFileURL: URL {
@@ -101,9 +107,9 @@ enum Logger {
 
     /// Tulis buffer ke disk dengan rotasi sederhana: satu backup, ukuran dibatasi.
     static func flushToFile() {
-        lock.lock()
-        var lines = buffer
-        lock.unlock()
+        bufferState.lock.lock()
+        var lines = bufferState.lines
+        bufferState.lock.unlock()
 
         // Potong dari depan sampai ukuran muat, lalu gabung SEKALI. Versi lama
         // menggabung ulang seluruh buffer tiap baris yang dibuang (O(n²)).

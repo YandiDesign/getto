@@ -23,15 +23,20 @@ enum URLRouter {
         return true
     }
 
-    private static let lock = NSLock()
-    private static var lastKey = ""
-    private static var lastTime: TimeInterval = 0
+    /// State debounce dibungkus objek Sendable: variabel statis mutable
+    /// tidak concurrency-safe, sedangkan akses di sini sudah dilindungi lock.
+    private final class ClaimState: @unchecked Sendable {
+        let lock = NSLock()
+        var lastKey = ""
+        var lastTime: TimeInterval = 0
+    }
+    private static let claimState = ClaimState()
 
     /// URL dari sistem (getto:, magnet:, atau file .torrent).
     static func handle(_ url: URL) {
         let key = url.absoluteString
         guard claim(key) else { return }
-        DispatchQueue.main.async {
+        Task { @MainActor in
             NSApp.activate(ignoringOtherApps: true)
             let scheme = url.scheme?.lowercased() ?? ""
             if scheme == "getto" {
@@ -68,19 +73,20 @@ enum URLRouter {
         }
         guard claim("text:\(trimmed)") else { return }
         // Teks multi-baris bisa berisi magnet:; hormati pengaturan yang sama.
-        var lines = trimmed.components(separatedBy: .newlines)
+        let lines = trimmed.components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         guard !lines.isEmpty else { return }
-        DispatchQueue.main.async {
+        Task { @MainActor in
+            var filtered = lines
             if !QueueManager.shared.settings.handleMagnetLinksEnabled {
-                let before = lines.count
-                lines.removeAll { $0.lowercased().hasPrefix("magnet:") }
-                if lines.count != before { Logger.log("magnet diabaikan (nonaktif di pengaturan)") }
+                let before = filtered.count
+                filtered.removeAll { $0.lowercased().hasPrefix("magnet:") }
+                if filtered.count != before { Logger.log("magnet diabaikan (nonaktif di pengaturan)") }
             }
-            guard !lines.isEmpty else { return }
+            guard !filtered.isEmpty else { return }
             NSApp.activate(ignoringOtherApps: true)
-            QueueManager.shared.addLinks(lines.joined(separator: "\n"))
+            QueueManager.shared.addLinks(filtered.joined(separator: "\n"))
         }
     }
 
@@ -123,12 +129,13 @@ enum URLRouter {
     /// yang sama, tetapi pengguna bisa menambah URL yang sama beberapa kali
     /// secara sengaja dalam waktu < 1 detik. Jangan membuangnya.
     private static func claim(_ key: String) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
+        let state = claimState
+        state.lock.lock()
+        defer { state.lock.unlock() }
         let now = Date().timeIntervalSinceReferenceDate
-        if key == lastKey, now - lastTime < 0.25 { return false }
-        lastKey = key
-        lastTime = now
+        if key == state.lastKey, now - state.lastTime < 0.25 { return false }
+        state.lastKey = key
+        state.lastTime = now
         return true
     }
 }

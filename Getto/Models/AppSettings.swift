@@ -47,6 +47,8 @@ struct AppSettings: Codable {
     var cookiesFromBrowser: String = ""
     // Unduhan
     var maxConcurrentDownloads: Int = 3
+    /// Pakai engine URLSession (HTTP/2–3) untuk unduhan HTTP(S) alih-alih aria2.
+    var useURLSessionEngine: Bool = false
     var segmentsPerDownload: Int = 8
     var globalSpeedLimitKBps: Int = 0 // 0 = tanpa batas
     /// Jadwal batas kecepatan berbasis jam (mendukung rentang lintas tengah malam).
@@ -121,6 +123,7 @@ struct AppSettings: Codable {
         domainFolderRules = try c.decodeIfPresent([String: String].self, forKey: .domainFolderRules) ?? d.domainFolderRules
         cookiesFromBrowser = try c.decodeIfPresent(String.self, forKey: .cookiesFromBrowser) ?? d.cookiesFromBrowser
         maxConcurrentDownloads = try c.decodeIfPresent(Int.self, forKey: .maxConcurrentDownloads) ?? d.maxConcurrentDownloads
+        useURLSessionEngine = try c.decodeIfPresent(Bool.self, forKey: .useURLSessionEngine) ?? d.useURLSessionEngine
         segmentsPerDownload = try c.decodeIfPresent(Int.self, forKey: .segmentsPerDownload) ?? d.segmentsPerDownload
         globalSpeedLimitKBps = try c.decodeIfPresent(Int.self, forKey: .globalSpeedLimitKBps) ?? d.globalSpeedLimitKBps
         bandwidthScheduleEnabled = try c.decodeIfPresent(Bool.self, forKey: .bandwidthScheduleEnabled) ?? d.bandwidthScheduleEnabled
