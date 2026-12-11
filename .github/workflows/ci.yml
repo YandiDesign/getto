@@ -38,6 +38,9 @@ jobs:
           xcodebuild -version | grep -q '^Xcode ' || {
             echo "::error::xcodebuild -version tidak menghasilkan versi"; exit 1; }
 
+      - name: Cek konsistensi versi
+        run: node scripts/check-versions.mjs
+
       - name: Cache helper binaries
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:

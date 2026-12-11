@@ -1,6 +1,7 @@
 // Tes murni tanpa dependency: node --test chrome-extension/tests/background.test.js
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   isHttpUrl,
   isSafeHost,
@@ -129,8 +130,14 @@ test("priorityToNumber: angka untuk payload HTTP (storage tetap string)", () => 
   assert.equal(priorityToNumber("rendah"), 2);
   assert.equal(priorityToNumber("Tinggi"), 0);
   assert.equal(priorityToNumber("acak"), 1);
-  assert.equal(APP_VERSION, "1.1.0");
-  assert.equal(MIN_APP_VERSION, "1.1");
+});
+
+test("versi ekstensi konsisten dengan manifest (tanpa hardcode)", () => {
+  for (const rel of ["../manifest.json", "../manifest-firefox.json"]) {
+    const manifest = JSON.parse(readFileSync(new URL(rel, import.meta.url), "utf8"));
+    assert.equal(APP_VERSION, manifest.version, rel);
+  }
+  assert.match(MIN_APP_VERSION, /^\d+\.\d+$/);
 });
 
 // ---------- Chrome API palsu supaya background.js bisa diimpor di Node ----------

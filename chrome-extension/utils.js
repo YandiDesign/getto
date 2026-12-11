@@ -3,7 +3,7 @@
 
 // Versi ekstensi (sama dengan `version` di manifest.json) dan versi aplikasi
 // Getto minimal yang dibutuhkan untuk fitur takeover penuh.
-export const APP_VERSION = "1.1.0";
+export const APP_VERSION = "1.2.0";
 export const MIN_APP_VERSION = "1.1";
 
 const HOST_RE = /^[a-z0-9.\-[\]:]+$/i;

@@ -514,7 +514,7 @@ scripts/          # fetch-binaries.sh, build.sh, make-dmg.sh, notarize.sh
   sanitasi riwayat dan nama file, status takeover, retry, template nama file,
   keputusan resume ETag/Last-Modified, segmentasi dinamis, peringatan ekstensi
   menipu/bidi, parser Metalink, aturan folder domain, tag Finder, dan
-  preservasi atribut quarantine. Ekstensi memiliki **17 test Node** dengan mock `chrome.*` untuk
+  preservasi atribut quarantine. Ekstensi memiliki **18 test Node** dengan mock `chrome.*` untuk
   `sendToGetto`, payload `/add`, `srcUrl`, takeover 404, dan diagnosis.
   File sementara test dibuat di direktori unik di bawah
   `~/tmp/scratch/getto-tests/` dan dibersihkan setelah tiap test. Jalankan lewat

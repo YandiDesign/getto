@@ -9,13 +9,23 @@ protocol PersistenceStoring: AnyObject {
     func loadHistory() -> [DownloadItem]
     func saveSettings(_ settings: AppSettings)
     func loadSettings() -> AppSettings
+    /// Tunggu semua tulisan yang tertunda selesai (dipakai saat aplikasi keluar).
+    func flush()
+}
+
+extension PersistenceStoring {
+    func flush() {}
 }
 
 /// Penyimpanan state ke disk (JSON di Application Support) agar antrean
 /// dan progres pulih setelah aplikasi ditutup/dibuka lagi.
 /// File ditulis 0600; rahasia disimpan di Keychain, bukan di JSON.
-final class PersistenceStore: PersistenceStoring {
+final class PersistenceStore: PersistenceStoring, @unchecked Sendable {
     static let shared = PersistenceStore()
+
+    /// Semua tulis/baca disk diserialkan di sini. JSON encode antrean besar dan
+    /// panggilan Keychain tidak boleh berjalan di MainActor.
+    private let ioQueue = DispatchQueue(label: "com.getto.persistence", qos: .utility)
 
     private var baseURL: URL {
         let fm = FileManager.default
@@ -40,6 +50,12 @@ final class PersistenceStore: PersistenceStoring {
     // MARK: - Queue
 
     func saveQueue(_ items: [DownloadItem]) {
+        ioQueue.async { [weak self] in self?.saveQueueNow(items) }
+    }
+
+    /// Asinkron: nilai `items` (struct) sudah disalin, jadi aman dilepas ke
+    /// antrean latar.
+    private func saveQueueNow(_ items: [DownloadItem]) {
         do {
             // Pindahkan Cookie/Authorization per-item ke Keychain sebelum encode.
             var diskItems: [DownloadItem] = []
@@ -72,6 +88,10 @@ final class PersistenceStore: PersistenceStoring {
     }
 
     func loadQueue() -> [DownloadItem] {
+        ioQueue.sync { loadQueueNow() }
+    }
+
+    private func loadQueueNow() -> [DownloadItem] {
         guard let data = try? Data(contentsOf: queueURL) else { return [] }
         // Jalur cepat: array valid.
         if let items = try? JSONDecoder().decode([DownloadItem].self, from: data) {
@@ -101,6 +121,10 @@ final class PersistenceStore: PersistenceStoring {
     // MARK: - History (arsip unduhan selesai, terpisah dari antrean aktif)
 
     func saveHistory(_ items: [DownloadItem]) {
+        ioQueue.async { [weak self] in self?.saveHistoryNow(items) }
+    }
+
+    private func saveHistoryNow(_ items: [DownloadItem]) {
         do {
             // Arsip riwayat tidak boleh membawa Cookie/Authorization per-item.
             // Item di antrean aktif sudah dibersihkan di saveQueue, tetapi salinan
@@ -114,6 +138,10 @@ final class PersistenceStore: PersistenceStoring {
     }
 
     func loadHistory() -> [DownloadItem] {
+        ioQueue.sync { loadHistoryNow() }
+    }
+
+    private func loadHistoryNow() -> [DownloadItem] {
         guard let data = try? Data(contentsOf: historyURL),
               let items = try? JSONDecoder().decode([DownloadItem].self, from: data) else { return [] }
         // Riwayat sudah disanitasi saat diarsipkan — TIDAK perlu Keychain.
@@ -152,6 +180,10 @@ final class PersistenceStore: PersistenceStoring {
     // MARK: - Settings
 
     func saveSettings(_ settings: AppSettings) {
+        ioQueue.async { [weak self] in self?.saveSettingsNow(settings) }
+    }
+
+    private func saveSettingsNow(_ settings: AppSettings) {
         var disk = settings
         // Rahasia dipindah ke Keychain sebelum encode.
         KeychainStore.set(settings.cookies, for: "settings.cookies")
@@ -173,6 +205,10 @@ final class PersistenceStore: PersistenceStoring {
     }
 
     func loadSettings() -> AppSettings {
+        ioQueue.sync { loadSettingsNow() }
+    }
+
+    private func loadSettingsNow() -> AppSettings {
         var s: AppSettings
         var needsScrub = false
         if let data = try? Data(contentsOf: settingsURL),
@@ -195,6 +231,12 @@ final class PersistenceStore: PersistenceStoring {
         }
         if needsScrub { saveSettings(s) }
         return s
+    }
+
+    /// Tunggu antrean I/O kosong. Dipanggil saat aplikasi keluar agar tulisan
+    /// terakhir tidak hilang.
+    func flush() {
+        ioQueue.sync {}
     }
 
     // MARK: - Helpers

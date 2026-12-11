@@ -173,8 +173,18 @@ async function runHealthCheck() {
 // Beberapa browser/Firefox mungkin tidak punya alarms — jangan biarkan
 // TypeError di module scope menggagalkan registrasi listener lainnya.
 if (chrome.alarms && chrome.alarms.create) {
-  Promise.resolve(chrome.alarms.create(HEALTH_ALARM, { periodInMinutes: HEALTH_INTERVAL_MIN }))
-    .catch((e) => logEvent("alarm-error", String((e && e.message) || e)));
+  // Jangan buat ulang tiap service worker bangun: create() dengan nama yang
+  // sama dapat mereset periode alarm sehingga health check tak pernah jalan.
+  try {
+    chrome.alarms.get(HEALTH_ALARM, (existing) => {
+      if (!existing) {
+        Promise.resolve(chrome.alarms.create(HEALTH_ALARM, { periodInMinutes: HEALTH_INTERVAL_MIN }))
+          .catch((e) => logEvent("alarm-error", String((e && e.message) || e)));
+      }
+    });
+  } catch (e) {
+    logEvent("alarm-error", String((e && e.message) || e));
+  }
   chrome.alarms.onAlarm.addListener((alarm) => {
     if (alarm && alarm.name === HEALTH_ALARM) runHealthCheck();
   });
@@ -191,6 +201,7 @@ async function httpSend(path, payload, token) {
       method: "POST",
       headers,
       body: JSON.stringify(payload || {}),
+      cache: "no-store",
       signal: ctrl.signal
     });
     if (!res.ok) {
@@ -210,6 +221,7 @@ async function httpGet(path, token) {
   try {
     const res = await fetch(LOCAL_HTTP + path, {
       headers: token ? { "X-Getto-Token": token } : {},
+      cache: "no-store",
       signal: ctrl.signal
     });
     if (!res.ok) {
@@ -235,7 +247,7 @@ async function httpPing(token) {
   const timer = setTimeout(() => ctrl.abort(), 4000);
   const headers = token ? { "X-Getto-Token": token } : {};
   try {
-    const res = await fetch(LOCAL_HTTP + "/ping", { headers, signal: ctrl.signal });
+    const res = await fetch(LOCAL_HTTP + "/ping", { headers, cache: "no-store", signal: ctrl.signal });
     if (!res.ok) {
       const err = new Error("http " + res.status);
       err.status = res.status;
@@ -427,7 +439,7 @@ async function saveProfile(profile) {
   if (!profile || typeof profile !== "object") return 0;
   const clean = {
     userAgent: String(profile.userAgent || "").slice(0, 500),
-    accept: String(profile.accept || " ").slice(0, 200),
+    accept: String(profile.accept || "*/*").slice(0, 200),
     acceptLanguage: String(profile.acceptLanguage || "").slice(0, 200),
     hints: {}
   };
@@ -893,7 +905,9 @@ chrome.downloads?.onCreated?.addListener(async (item) => {
 // onDeterminingFilename dipakai untuk melengkapi metadata kandidat lebih awal
 // (nama akhir sering baru tersedia di sini). Nama file tetap dikembalikan apa
 // adanya — perilaku download Chrome tidak diubah.
-chrome.downloads?.onDeterminingFilename?.addListener(async (item, suggest) => {
+// Listener ini sinkron: `suggest` harus dipanggil sebelum listener kembali
+// (Chrome mensyaratkan return true untuk pemanggilan asinkron).
+chrome.downloads?.onDeterminingFilename?.addListener((item, suggest) => {
   try {
     if (item && item.id != null) {
       const entry = candidates.get(item.id);

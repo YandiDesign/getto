@@ -89,6 +89,7 @@ enum ArchiveExtractorError: LocalizedError {
     case listingFailed(String)
     case extractionFailed(String)
     case emptyArchive
+    case archiveTooLarge(String)
 
     var errorDescription: String? {
         switch self {
@@ -113,6 +114,9 @@ enum ArchiveExtractorError: LocalizedError {
         case .emptyArchive:
             return NSLocalizedString("err.archiveEmpty",
                 value: "Arsip tidak memiliki entri yang bisa diekstrak.", comment: "")
+        case .archiveTooLarge(let detail):
+            return String(format: NSLocalizedString("err.archiveTooLarge",
+                value: "Arsip terlalu besar atau mencurigakan (kemungkinan zip bomb): %@", comment: ""), detail)
         }
     }
 }
@@ -123,6 +127,11 @@ enum ArchiveExtractor {
     static let supportedExtensions: Set<String> = [
         "zip", "tar", "gz", "bz2", "xz", "tgz", "rar", "7z"
     ]
+
+    /// Batas anti zip-bomb: jumlah entri dan total ukuran hasil ekstrak.
+    static let maxEntries = 10_000
+    static let maxTotalUncompressed: Int64 = 50 * 1024 * 1024 * 1024
+    static let maxCompressionRatio: Int64 = 10_000
 
     static func isSupported(_ file: URL) -> Bool {
         supportedExtensions.contains(file.pathExtension.lowercased())
@@ -153,6 +162,7 @@ enum ArchiveExtractor {
 
         // 1) Daftar entri + tipe entri SEBELUM menulis apa pun.
         var names: [String] = []
+        var declaredTotal: Int64 = 0
         if hasBSDTar {
             let listing = try run(executable: bsdTar, arguments: ["-tf", archive.path])
             guard listing.status == 0 else {
@@ -174,6 +184,11 @@ enum ArchiveExtractor {
                 if line.contains(" -> ") {
                     throw ArchiveExtractorError.unsafeEntry(String(line.prefix(80)))
                 }
+                // Format: mode links owner group SIZE tanggal nama.
+                let fields = line.split(separator: " ", omittingEmptySubsequences: true)
+                if fields.count > 4, let size = Int64(String(fields[4])) {
+                    declaredTotal += size
+                }
             }
         } else {
             // Fallback zip tanpa bsdtar: daftar nama saja; symlink terdeteksi
@@ -184,8 +199,20 @@ enum ArchiveExtractor {
             }
             names = listing.output.split(separator: "\n").map(String.init)
                 .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            // Tanpa bsdtar, baca ukuran dari `unzip -l` (baris: size date time name).
+            let sizes = try run(executable: "/usr/bin/unzip", arguments: ["-l", archive.path])
+            if sizes.status == 0 {
+                for line in sizes.output.split(separator: "\n") {
+                    let f = line.split(separator: " ", omittingEmptySubsequences: true)
+                    guard f.count >= 4, f[0].allSatisfy({ $0.isNumber }),
+                          f[1].contains("-"), let n = Int64(String(f[0])) else { continue }
+                    declaredTotal += n
+                }
+            }
         }
         for name in names { try validate(entry: name) }
+        try validateArchiveBudget(entryCount: names.count, declaredTotal: declaredTotal,
+                                  archive: archive)
 
         // 2) Ekstrak ke direktori sementara (tidak langsung ke tujuan).
         let args = hasBSDTar
@@ -199,6 +226,7 @@ enum ArchiveExtractor {
 
         // 3) Verifikasi ulang hasil di temp sebelum dipindahkan (defense in depth).
         let written = try fm.subpathsOfDirectory(atPath: temp.path)
+        var writtenTotal: Int64 = 0
         for relative in written {
             try validate(entry: relative)
             let full = (temp.path as NSString).appendingPathComponent(relative)
@@ -207,6 +235,11 @@ enum ArchiveExtractor {
             if type == .typeSymbolicLink || type == .typeBlockSpecial ||
                type == .typeCharacterSpecial {
                 throw ArchiveExtractorError.unsafeEntry(relative)
+            }
+            writtenTotal += (attrs[.size] as? NSNumber)?.int64Value ?? 0
+            guard writtenTotal <= maxTotalUncompressed else {
+                throw ArchiveExtractorError.archiveTooLarge(
+                    "hasil ekstrak melebihi \(maxTotalUncompressed) byte")
             }
         }
 
@@ -228,6 +261,27 @@ enum ArchiveExtractor {
             }
         }
         return moved
+    }
+
+    /// Tolak arsip yang jelas-jelas zip bomb SEBELUM ekstraksi: terlalu banyak
+    /// entri, total ukuran deklarasi terlalu besar, atau rasio kompresi ekstrem.
+    private static func validateArchiveBudget(entryCount: Int, declaredTotal: Int64,
+                                              archive: URL) throws {
+        guard entryCount <= maxEntries else {
+            throw ArchiveExtractorError.archiveTooLarge(
+                "\(entryCount) entri (maks \(maxEntries))")
+        }
+        guard declaredTotal <= maxTotalUncompressed else {
+            throw ArchiveExtractorError.archiveTooLarge(
+                "total \(declaredTotal) byte (maks \(maxTotalUncompressed))")
+        }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: archive.path)
+        let archiveSize = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+        if archiveSize > 0, declaredTotal > 1024 * 1024 * 1024,
+           declaredTotal / archiveSize > maxCompressionRatio {
+            throw ArchiveExtractorError.archiveTooLarge(
+                "rasio kompresi \(declaredTotal / archiveSize):1")
+        }
     }
 
     /// Tolak path absolut, drive letter, `..`, backslash (Windows-style), dan

@@ -80,7 +80,9 @@ final class LocalHTTPServer {
     private static var appVersion: String {
         let raw = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? "1.1.0" : trimmed
+        // "0.0.0" sengaja: bila bundle rusak, ekstensi menampilkan peringatan
+        // versi daripada mengira aplikasi terbaru.
+        return trimmed.isEmpty ? "0.0.0" : trimmed
     }
 
     func start() {
@@ -225,7 +227,13 @@ final class LocalHTTPServer {
             }
             let declared = Int(headers["content-length"] ?? "0") ?? 0
             guard declared >= 0 else { self.releaseConnection(conn); return }
-            let contentLength = min(declared, 1_048_576)
+            // Jangan potong diam-diam: body yang terpotong bisa membuat JSON
+            // setengah valid diproses. Tolak saja bila melebihi batas.
+            guard declared <= 1_048_576 else {
+                self.respond(conn, status: 413, json: ["ok": false, "message": "Body terlalu besar"])
+                return
+            }
+            let contentLength = declared
             if body.count < contentLength {
                 // FIX: `remaining` harus sisa yang BELUM dibaca, bukan panjang
                 // total. Jika tidak, byte yang sudah di-buffer dihitung dua kali
@@ -506,14 +514,14 @@ final class LocalHTTPServer {
             // queue serial — jika tidak, /ping dan koneksi lain macet sampai 3s.
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
-                let created = QueueManager.shared.addLinks(links, headers: outHeaders)
+                // Metadata hanya diterapkan ke item BARU di dalam addLinks:
+                // URL duplikat mengembalikan item lama yang mungkin sedang
+                // berjalan, dan mengganti nama/path-nya akan merusak unduhan.
+                let created = QueueManager.shared.addLinks(
+                    links, headers: outHeaders,
+                    incomingFilename: filename, incomingFileSize: fileSize,
+                    incomingPriority: priority)
                 let createdIDs = created.map { $0.id }
-                // Metadata (nama/ukuran/prioritas) berlaku untuk SEMUA item,
-                // bukan hanya created.first.
-                for id in createdIDs {
-                    QueueManager.shared.applyIncomingMetadata(
-                        id: id, filename: filename, fileSize: fileSize, priority: priority)
-                }
                 // Jangan log URL (bisa memuat token/query sensitif) atau header.
                 Logger.log("localhttp /add diterima")
                 self.respond(conn, status: 200, json: [
@@ -581,6 +589,7 @@ final class LocalHTTPServer {
         case 400: reason = "Bad Request"
         case 403: reason = "Forbidden"
         case 404: reason = "Not Found"
+        case 413: reason = "Payload Too Large"
         case 429: reason = "Too Many Requests"
         default: reason = "Error"
         }

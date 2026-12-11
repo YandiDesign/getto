@@ -15,7 +15,13 @@ import Darwin
 /// (ID ekstensi stabil, sama dengan `key` di manifest.json):
 /// `anjndmaheigemhmlojnfbjnllcddokdl`.
 
-private let appVersion = "1.1.0"
+/// Versi dibaca dari Info.plist aplikasi induk agar tidak pernah basi.
+/// Native host dideploy di dalam Getto.app, jadi Bundle.main adalah app bundle.
+private let appVersion: String = {
+    let raw = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return trimmed.isEmpty ? "0.0.0" : trimmed
+}()
 private let localPort = 17842
 
 /// Target GettoNativeHost hanya mengompilasi main.swift, jadi helper token
@@ -245,7 +251,9 @@ private func postAdd(_ payload: [String: Any]) -> [String: Any]? {
 /// Fallback terakhir: URL scheme dengan HANYA parameter `url` (tanpa cookie,
 /// referer, profil — tidak boleh bocor ke LaunchServices/log sistem).
 private func openScheme(_ urlString: String) -> [String: Any] {
-    var comps = URLComponents(string: "getto://add")!
+    guard var comps = URLComponents(string: "getto://add") else {
+        return ["ok": false, "message": "URL scheme tidak valid"]
+    }
     comps.queryItems = [URLQueryItem(name: "url", value: urlString)]
     guard let url = comps.url else { return ["ok": false, "message": "URL tidak valid"] }
     let workspace = NSWorkspace.shared

@@ -35,6 +35,9 @@ struct EngineStatus {
     var filePaths: [String] = []
     /// True bila torrent >1 file (aria2 membuat folder, bukan file tunggal).
     var isMultiFileTorrent: Bool = false
+    /// True bila endpoint lokal sudah menjadi seeder. aria2 melaporkan
+    /// `status: active` selama seeding, bukan `complete`.
+    var isSeeder: Bool = false
     /// Total bytes terunggah dari aria2 `uploadLength` (dipakai rasio torrent).
     var uploadLength: Int64 = 0
     /// Total bytes terunduh dari aria2 `downloadLength`.

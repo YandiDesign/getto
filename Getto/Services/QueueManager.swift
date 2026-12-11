@@ -98,6 +98,7 @@ final class QueueManager: ObservableObject {
     private var settingsSaveWorkItem: DispatchWorkItem?
     private var bandwidthApplyWorkItem: DispatchWorkItem?
     private var lastAppliedGlobalLimitKBps: Int?
+    private var lastAppliedMaxConcurrent: Int?
 
     let aria2 = Aria2Engine()
     private var pollTimer: Timer?
@@ -179,11 +180,14 @@ final class QueueManager: ObservableObject {
                 throw EngineError.launchFailed("Mesin aria2 berhenti saat startup.")
             }
             lastAppliedGlobalLimitKBps = nil
+            lastAppliedMaxConcurrent = nil
             engineHealth = .running
             engineRetryAttempts = 0
             engineRetryTask?.cancel()
             engineRetryTask = nil
             if slowMode { try? await aria2.setGlobalSpeedLimit(kbps: 1) }
+            // Terapkan batas konkurensi efektif (hemat daya bisa < setting).
+            applyBandwidthLimit()
             // Lanjutkan otomatis item yang masih queued (maks konkurensi)
             mainRun { self.launchNextIfNeeded() }
             startPolling()
@@ -273,15 +277,29 @@ final class QueueManager: ObservableObject {
         } else {
             kbps = settings.globalSpeedLimitKBps
         }
-        guard lastAppliedGlobalLimitKBps != kbps else { return }
-        lastAppliedGlobalLimitKBps = kbps
-        Task {
-            do {
-                try await self.aria2.setGlobalSpeedLimit(kbps: kbps)
-            } catch {
-                // Gagal → jangan anggap sudah terpasang; percobaan berikutnya
-                // (timer / perubahan settings) akan mengulang rpc.
-                self.lastAppliedGlobalLimitKBps = nil
+        if lastAppliedGlobalLimitKBps != kbps {
+            lastAppliedGlobalLimitKBps = kbps
+            Task {
+                do {
+                    try await self.aria2.setGlobalSpeedLimit(kbps: kbps)
+                } catch {
+                    // Gagal → jangan anggap sudah terpasang; percobaan berikutnya
+                    // (timer / perubahan settings) akan mengulang rpc.
+                    self.lastAppliedGlobalLimitKBps = nil
+                }
+            }
+        }
+        // aria2 juga membatasi unduhan bersamaan sendiri; saat hemat daya
+        // aktif nilainya harus ikut turun (didukung changeGlobalOption).
+        let maxConcurrent = effectiveMaxConcurrentDownloads
+        if lastAppliedMaxConcurrent != maxConcurrent {
+            lastAppliedMaxConcurrent = maxConcurrent
+            Task {
+                do {
+                    try await self.aria2.setMaxConcurrentDownloads(maxConcurrent)
+                } catch {
+                    self.lastAppliedMaxConcurrent = nil
+                }
             }
         }
     }
@@ -351,6 +369,7 @@ final class QueueManager: ObservableObject {
         saveNow()
         // Jangan sampai perubahan settings terakhir hilang karena debounce.
         store.saveSettings(settings)
+        store.flush()
     }
 
     /// Jaringan kembali setelah putus: coba lancarkan antrean yang tertahan.
@@ -431,6 +450,8 @@ final class QueueManager: ObservableObject {
     private func refreshPowerState() {
         lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
         onBatteryPower = Self.isOnBatteryPower()
+        // Hemat daya mengubah batas konkurensi efektif → sinkronkan ke aria2.
+        if aria2.isRunning { applyBandwidthLimit() }
         launchNextIfNeeded()
     }
 
@@ -547,6 +568,14 @@ final class QueueManager: ObservableObject {
     /// Terapkan metadata yang dikirim ekstensi saat takeover (nama file asli,
     /// ukuran, dan prioritas) ke item yang baru dibuat.
     func applyIncomingMetadata(id: UUID, filename: String?, fileSize: Int64?, priority: Int?) {
+        applyIncomingMetadataToItem(id: id, filename: filename, fileSize: fileSize, priority: priority)
+        save()
+    }
+
+    /// Versi tanpa save: dipakai `addLinks` agar metadata diterapkan SEBELUM
+    /// antrean diluncurkan dan hanya untuk item baru.
+    private func applyIncomingMetadataToItem(id: UUID, filename: String?,
+                                             fileSize: Int64?, priority: Int?) {
         guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
         if let filename, !filename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             var safe = DownloadItem.sanitizedFileName(filename)
@@ -563,17 +592,21 @@ final class QueueManager: ObservableObject {
         }
         if let fileSize, fileSize > 0 { items[idx].totalBytes = fileSize }
         if let priority { items[idx].priority = min(2, max(0, priority)) }
-        save()
     }
 
     /// Pecah input multi-baris menjadi item; kembalikan item yang dibuat.
     @discardableResult
-    func addLinks(_ rawText: String, headers: [String: String] = [:]) -> [DownloadItem] {
+    func addLinks(_ rawText: String, headers: [String: String] = [:],
+                  incomingFilename: String? = nil, incomingFileSize: Int64? = nil,
+                  incomingPriority: Int? = nil) -> [DownloadItem] {
         cancelPendingShutdown()
         // Terima banyak URL per baris ATAU dipisah spasi.
         let urls = ClipboardService.extractURLs(from: rawText)
         let cleanHeaders = QueueManager.sanitizedHeaders(headers)
         var created: [DownloadItem] = []
+        // Hanya item yang benar-benar BARU boleh menerima metadata takeover.
+        // URL duplikat mengembalikan item lama yang mungkin sedang berjalan.
+        var newIDs: [UUID] = []
         for url in urls {
             // Normalisasi Google Drive → link download langsung (hindari
             // halaman konfirmasi virus-scan untuk file besar).
@@ -591,19 +624,34 @@ final class QueueManager: ObservableObject {
             // berkas lama (dulu item tetap dibuat dengan nama identik).
             if settings.duplicateBehavior == "skip" {
                 let name = DownloadItem.sanitizedFileName(DownloadItem.fileNameFrom(urlString: normalized))
-                let dir = settings.downloadDirectory
+                // Folder aturan-domain harus ikut diperiksa: dulu hanya folder
+                // global, sehingga file yang sudah ada di subfolder domain
+                // tetap dibuatkan item duplikat.
+                var dir = settings.downloadDirectory
+                if let folder = Self.domainFolder(for: normalized, rules: settings.domainFolderRules) {
+                    dir = (dir as NSString).appendingPathComponent(folder)
+                }
                 let candidates = ClipboardService.isVideoURL(normalized)
                     ? [name, name + ".mp4"] : [name]
                 if candidates.contains(where: {
                     FileManager.default.fileExists(atPath: (dir as NSString).appendingPathComponent($0))
                 }) { continue }
             }
+            let item: DownloadItem
             if normalized.lowercased().hasPrefix("magnet:?") {
-                created.append(addMagnet(normalized))
+                item = addMagnet(normalized)
             } else if ClipboardService.isVideoURL(normalized) || isStreamingManifestURL(normalized) {
-                created.append(addMediaPlaceholder(url: normalized, headers: cleanHeaders))
+                item = addMediaPlaceholder(url: normalized, headers: cleanHeaders)
             } else {
-                created.append(addHTTP(url: normalized, headers: cleanHeaders))
+                item = addHTTP(url: normalized, headers: cleanHeaders)
+            }
+            created.append(item)
+            newIDs.append(item.id)
+        }
+        if incomingFilename != nil || incomingFileSize != nil || incomingPriority != nil {
+            for id in newIDs {
+                applyIncomingMetadataToItem(id: id, filename: incomingFilename,
+                                            fileSize: incomingFileSize, priority: incomingPriority)
             }
         }
         save()
@@ -845,10 +893,26 @@ final class QueueManager: ObservableObject {
                           ["http", "https", "ftp"].contains(remote.scheme?.lowercased() ?? "") {
                     var request = URLRequest(url: remote)
                     request.timeoutInterval = 20
-                    let (tmp, _) = try await URLSession.shared.download(for: request)
-                    gid = try await self.aria2.addTorrent(
+                    // Sama seperti jalur unduhan torrent: cookie/auth/UA harus
+                    // ikut agar .torrent di situs berproteksi bisa diambil.
+                    for (k, v) in self.effectiveHeaders(for: item) {
+                        request.setValue(v, forHTTPHeaderField: k)
+                    }
+                    let (tmp, response) = try await URLSession.shared.download(for: request)
+                    // Metadata .torrent itu kecil; tolak halaman HTML/hasil aneh.
+                    let maxTorrentBytes: Int64 = 20 * 1024 * 1024
+                    let size = ((try? FileManager.default.attributesOfItem(atPath: tmp.path))?[.size] as? NSNumber)?.int64Value ?? 0
+                    guard size > 0, size <= maxTorrentBytes,
+                          response.expectedContentLength <= maxTorrentBytes else {
+                        try? FileManager.default.removeItem(at: tmp)
+                        throw EngineError.userFriendly(
+                            NSLocalizedString("err.torrentFile", value: "File torrent tidak valid atau terlalu besar.", comment: ""))
+                    }
+                    let newGid = try await self.aria2.addTorrent(
                         source: .torrentFile(tmp), destinationDirectory: dir,
                         paused: true, downloadLimitKBps: limit)
+                    try? FileManager.default.removeItem(at: tmp)
+                    gid = newGid
                 } else {
                     throw EngineError.invalidURL
                 }
@@ -1177,6 +1241,9 @@ final class QueueManager: ObservableObject {
     private var lastMediaUIUpdate: [UUID: Date] = [:]
     /// Hitung gagal RPC beruntun per gid (untuk self-heal gid basi).
     private var rpcFailCount: [String: Int] = [:]
+    /// Item yang checksum-nya sedang dihitung di latar belakang. Poll tidak
+    /// boleh memulai verifikasi kedua untuk item yang sama.
+    private var checksumPending: Set<UUID> = []
     /// Item yang sudah diverifikasi Cloudflare (satu kali per item).
     private var cfProbed: Set<UUID> = []
     /// Cegah poll bertumpukan (timer 0,5 dtk vs request RPC yang lebih lama).
@@ -1315,6 +1382,7 @@ final class QueueManager: ObservableObject {
             retryAttempts.removeValue(forKey: items[idx].id)
             // Bersihkan state per-item lain agar tidak menumpuk di sesi panjang.
             torrentPrepareTasks.removeValue(forKey: items[idx].id)?.cancel()
+            checksumPending.remove(items[idx].id)
             cfProbed.remove(items[idx].id)
             if let gid = items[idx].engineId { rpcFailCount.removeValue(forKey: gid) }
             // Hentikan juga proses media yang masih hidup (sebelumnya bocor).
@@ -1350,7 +1418,7 @@ final class QueueManager: ObservableObject {
                 await EngineProcessManager.shared.waitUntilTerminated(procs)
                 for gid in gids { try? await self.aria2.cancel(engineId: gid) }
                 if deleteFiles {
-                    for path in paths { self.deleteFromDisk(path) }
+                    for path in paths { QueueManager.deleteFromDisk(path) }
                 }
             }
         }
@@ -1482,7 +1550,7 @@ final class QueueManager: ObservableObject {
 
     /// Pindahkan ke Sampah bila memungkinkan; jatuh ke hapus permanen kalau
     /// Trash tidak bisa dipakai (mis. volume eksternal / izin Reuters).
-    private func deleteFromDisk(_ path: String) {
+    nonisolated static func deleteFromDisk(_ path: String) {
         guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else { return }
         var trash: NSURL?
         do {
@@ -1894,15 +1962,19 @@ final class QueueManager: ObservableObject {
                     return
                 }
                 strongSelf.lastMediaUIUpdate[item.id] = now
-                strongSelf.items[idx].totalBytes = total
-                strongSelf.items[idx].downloadedBytes = downloaded
-                strongSelf.items[idx].speedBytesPerSec = speed
-                strongSelf.items[idx].phaseDescription = phase
-                strongSelf.updateDockBadge()
+                // Satu assignment per tick: setiap mutasi elemen @Published
+                // memicu notifikasi dan render ulang seluruh daftar.
+                var updated = strongSelf.items[idx]
+                updated.totalBytes = total
+                updated.downloadedBytes = downloaded
+                updated.speedBytesPerSec = speed
+                updated.phaseDescription = phase
                 if total > 0 && speed > 0 {
                     let remain = max(0, total - downloaded)
-                    strongSelf.items[idx].etaSeconds = remain / speed
+                    updated.etaSeconds = remain / speed
                 }
+                strongSelf.items[idx] = updated
+                strongSelf.updateDockBadge()
                 // Simpan berkala agar progres video tidak hilang bila app ditutup
                 if Date().timeIntervalSince(strongSelf.lastProgressSave) > 2 {
                     strongSelf.lastProgressSave = Date()
@@ -1911,6 +1983,16 @@ final class QueueManager: ObservableObject {
                 }
             }
         }
+        // Hash file besar TIDAK boleh di MainActor: untuk file GB ini membekukan
+        // UI bermenit-menit. Hanya dijalankan bila checksum memang diminta.
+        let checksum: ChecksumOutcome
+        if ExpectedChecksum.parse(item.expectedChecksum) == nil {
+            checksum = .ok
+        } else {
+            checksum = await Self.verifyChecksumOffMain(path: file.path,
+                                                        expectedRaw: item.expectedChecksum)
+        }
+        guard !Task.isCancelled else { return }
         mainRun {
             guard let idx = self.items.firstIndex(where: { $0.id == item.id }) else { return }
             // Guard generasi: pause/cancel/relaunch yang selesai lebih dulu
@@ -1918,7 +2000,7 @@ final class QueueManager: ObservableObject {
             guard self.mediaGen[item.id] == gen,
                   self.mediaTasks[item.id]?.isCancelled != true else { return }
             var checksumNote: String?
-            switch Self.verifyChecksum(path: file.path, expectedRaw: item.expectedChecksum) {
+            switch checksum {
             case .mismatch(let mismatch):
                 self.items[idx].status = .failed
                 self.items[idx].errorMessage = mismatch
@@ -1936,6 +2018,8 @@ final class QueueManager: ObservableObject {
             self.items[idx].phaseDescription = checksumNote
             self.items[idx].completedAt = Date()
             self.retryAttempts[item.id] = nil
+            self.lastMediaUIUpdate.removeValue(forKey: item.id)
+            self.cfProbed.remove(item.id)
             let finalFile = self.postProcess(file, itemID: item.id)
             self.items[idx].destinationPath = finalFile.path
             self.items[idx].fileName = finalFile.lastPathComponent
@@ -2005,18 +2089,22 @@ final class QueueManager: ObservableObject {
                     self.rpcFailCount.removeValue(forKey: gid)
                         mainRun {
                             guard let idx = self.items.firstIndex(where: { $0.id == item.id }) else { return }
-                            self.items[idx].totalBytes = st.totalBytes
-                            self.items[idx].downloadedBytes = st.downloadedBytes
-                            self.items[idx].speedBytesPerSec = st.speedBytesPerSec
-                            self.items[idx].etaSeconds = st.etaSeconds
-                            self.items[idx].numSeeds = st.numSeeds
-                            self.items[idx].numPeers = st.numPeers
-                            self.items[idx].uploadSpeed = st.uploadSpeed
+                            // Satu assignment: tiap mutasi elemen @Published
+                            // memicu render ulang seluruh daftar.
+                            var updated = self.items[idx]
+                            updated.totalBytes = st.totalBytes
+                            updated.downloadedBytes = st.downloadedBytes
+                            updated.speedBytesPerSec = st.speedBytesPerSec
+                            updated.etaSeconds = st.etaSeconds
+                            updated.numSeeds = st.numSeeds
+                            updated.numPeers = st.numPeers
+                            updated.uploadSpeed = st.uploadSpeed
                             // Rasio memakai total kumulatif, bukan sampel
                             // kecepatan sesaat (yang bisa 0 saat seeding).
                             if st.downloadLength > 0 {
-                                self.items[idx].ratio = Double(st.uploadLength) / Double(st.downloadLength)
+                                updated.ratio = Double(st.uploadLength) / Double(st.downloadLength)
                             }
+                            self.items[idx] = updated
                             // Tunjuk hasil yang sebenarnya. Torrent magnets diberi nama
                             // sementara "magnet-xxxx"; nama asli baru diketahui
                             // setelah metadata masuk. Lewati pseudo-file metadata
@@ -2041,6 +2129,20 @@ final class QueueManager: ObservableObject {
                                 self.items[idx].engineId = next
                                 self.rpcFailCount.removeValue(forKey: next)
                                 self.items[idx].phaseDescription = nil
+                                // Gid metadata lama sudah tidak dipakai.
+                                Task { await self.aria2.discard(engineId: gid) }
+                            } else if self.items[idx].isTorrent, st.isSeeder, !st.isComplete {
+                                // aria2 melaporkan status `active` + seeder=true
+                                // selama seeding; tanpa cabang ini UI tetap
+                                // menampilkan "mengunduh" sampai rasio habis.
+                                if self.items[idx].status != .seeding {
+                                    self.items[idx].status = .seeding
+                                    self.items[idx].phaseDescription = NSLocalizedString(
+                                        "torrent.seeding",
+                                        value: "Seeding hingga rasio tercapai…",
+                                        comment: "")
+                                    Logger.log("torrent \(self.items[idx].fileName) mulai seeding")
+                                }
                             } else if self.items[idx].isTorrent,
                                       !st.isComplete,
                                       st.totalBytes == 0,
@@ -2080,39 +2182,21 @@ final class QueueManager: ObservableObject {
                                         ? NSLocalizedString("err.cloudflare", value: "Situs memverifikasi browser (Cloudflare). Buka link di browser sampai verifikasi selesai, lalu BATAL unduhan di browser (cookie tetap tersimpan) dan kirim ulang dari sini — cookie & User-Agent terbaru ikut terbawa.", comment: "")
                                         : NSLocalizedString("err.interstitial", value: "Server mengembalikan halaman web, bukan file (kemungkinan butuh login/konfirmasi). Coba kirim ulang dari browser yang sudah login.", comment: "")
                                     NotificationService.shared.notifyFailed(fileName: doneName, reason: self.items[idx].errorMessage ?? "")
+                                    self.items[idx].engineId = nil
+                                    Task { await self.aria2.discard(engineId: gid) }
                                 } else {
-                                    self.items[idx].status = .completed
-                                    self.items[idx].completedAt = Date()
-                                    self.items[idx].phaseDescription = nil
-                                    self.retryAttempts[item.id] = nil
-                                    let checksum = Self.verifyChecksum(
-                                        path: donePath,
-                                        expectedRaw: self.items[idx].expectedChecksum)
-                                    if case .mismatch(let mismatch) = checksum {
-                                        try? FileManager.default.removeItem(atPath: donePath)
-                                        self.items[idx].status = .failed
-                                        self.items[idx].errorMessage = mismatch
-                                        NotificationService.shared.notifyFailed(
-                                            fileName: doneName, reason: mismatch)
-                                    } else {
-                                        if case .unreadable(let note) = checksum {
-                                            self.items[idx].phaseDescription = note
-                                        }
-                                        let finalFile = self.postProcess(
-                                            URL(fileURLWithPath: donePath), itemID: item.id)
-                                        self.items[idx].destinationPath = finalFile.path
-                                        self.items[idx].fileName = finalFile.lastPathComponent
-                                        NotificationService.shared.notifyCompleted(
-                                            fileName: finalFile.lastPathComponent,
-                                            fileURL: finalFile)
-                                        self.archiveToHistory(self.items[idx])
-                                    }
+                                    // Hash di luar MainActor; item tetap
+                                    // berstatus downloading sampai selesai.
+                                    self.startCompletionVerification(
+                                        itemID: item.id, path: donePath, fileName: doneName)
                                 }
                                 } // tutup cabang selesai (non-seeding)
                             } else if let err = st.errorMessage {
                                 self.items[idx].status = .failed
                                 self.items[idx].errorMessage = friendlyErrorMessage(err)
                                 NotificationService.shared.notifyFailed(fileName: self.items[idx].fileName, reason: self.items[idx].errorMessage ?? "")
+                                self.items[idx].engineId = nil
+                                Task { await self.aria2.discard(engineId: gid) }
                                 // Penolakan akses (403/401/…) bisa berupa tantangan
                                 // Cloudflare — verifikasi sekali per item lalu
                                 // ganti pesannya dengan langkah yang konkret.
@@ -2163,6 +2247,77 @@ final class QueueManager: ObservableObject {
                 }
             }
         }
+    }
+
+    // MARK: - Finalisasi setelah checksum (di luar MainActor)
+
+    /// Mulai verifikasi checksum untuk item yang mesinnya sudah selesai.
+    /// Bila tidak ada checksum yang diminta, langsung finalisasi tanpa hash.
+    private func startCompletionVerification(itemID: UUID, path: String, fileName: String) {
+        guard let idx = items.firstIndex(where: { $0.id == itemID }) else { return }
+        let expected = items[idx].expectedChecksum
+        guard ExpectedChecksum.parse(expected) != nil else {
+            finishVerifiedDownload(itemID: itemID, path: path, fileName: fileName, checksum: .ok)
+            return
+        }
+        guard !checksumPending.contains(itemID) else { return }
+        checksumPending.insert(itemID)
+        items[idx].phaseDescription = NSLocalizedString(
+            "phase.checksum", value: "Memverifikasi checksum…", comment: "")
+        save()
+        Task { [weak self] in
+            let outcome = await Self.verifyChecksumOffMain(path: path, expectedRaw: expected)
+            await MainActor.run {
+                guard let self else { return }
+                self.finishVerifiedDownload(itemID: itemID, path: path,
+                                            fileName: fileName, checksum: outcome)
+            }
+        }
+    }
+
+    /// Terapkan hasil verifikasi: gagal (hapus file), atau selesai + pasca-proses.
+    private func finishVerifiedDownload(itemID: UUID, path: String, fileName: String,
+                                        checksum: ChecksumOutcome) {
+        checksumPending.remove(itemID)
+        cfProbed.remove(itemID)
+        // `.seeding` juga valid: torrent yang sudah berhenti seeding harus
+        // bisa difinalisasi (dulu status seeding membuatnya macet selamanya).
+        guard let idx = items.firstIndex(where: { $0.id == itemID }),
+              items[idx].status == .downloading || items[idx].status == .seeding else { return }
+        if case .mismatch(let mismatch) = checksum {
+            try? FileManager.default.removeItem(atPath: path)
+            items[idx].status = .failed
+            items[idx].errorMessage = mismatch
+            discardEngineResult(at: idx)
+            NotificationService.shared.notifyFailed(fileName: fileName, reason: mismatch)
+            save()
+            launchNextIfNeeded()
+            return
+        }
+        items[idx].status = .completed
+        items[idx].completedAt = Date()
+        items[idx].phaseDescription = nil
+        if case .unreadable(let note) = checksum { items[idx].phaseDescription = note }
+        retryAttempts[itemID] = nil
+        let finalFile = postProcess(URL(fileURLWithPath: path), itemID: itemID)
+        items[idx].destinationPath = finalFile.path
+        items[idx].fileName = finalFile.lastPathComponent
+        discardEngineResult(at: idx)
+        NotificationService.shared.notifyCompleted(fileName: finalFile.lastPathComponent,
+                                                   fileURL: finalFile)
+        save()
+        archiveToHistory(items[idx])
+        updateDockBadge()
+        maybeScheduleShutdown()
+        launchNextIfNeeded()
+    }
+
+    /// Lepas gid terminal dari aria2 (hasil + opsi) agar tidak menumpuk.
+    private func discardEngineResult(at index: Int) {
+        guard items.indices.contains(index), let gid = items[index].engineId else { return }
+        items[index].engineId = nil
+        rpcFailCount.removeValue(forKey: gid)
+        Task { await self.aria2.discard(engineId: gid) }
     }
 
     /// Shutdown tertunda (dijadwalkan saat semua selesai, batal bila ada unduhan baru).
@@ -2273,6 +2428,15 @@ final class QueueManager: ObservableObject {
             value: "Checksum tidak cocok. Diharapkan %@, didapat %@.", comment: ""),
             expected.hex, actual)
         return .mismatch(message)
+    }
+
+    /// Hash file di luar MainActor. `verifyChecksum` membaca seluruh file
+    /// secara streaming; menjalankannya di main thread membekukan UI.
+    nonisolated static func verifyChecksumOffMain(path: String,
+                                                 expectedRaw: String?) async -> ChecksumOutcome {
+        await Task.detached(priority: .utility) {
+            QueueManager.verifyChecksum(path: path, expectedRaw: expectedRaw)
+        }.value
     }
 
     /// Verifikasi checksum file hasil unduhan. Kembalikan pesan bila tidak cocok.
@@ -2447,7 +2611,9 @@ final class QueueManager: ObservableObject {
         // Mode privat: jangan tinggalkan jejak riwayat.
         guard !settings.incognitoMode else { return }
         guard !history.contains(where: { $0.id == item.id }) else { return }
-        history.insert(item, at: 0)
+        // Sanitasi juga di memori: history.json sudah bersih, tetapi salinan
+        // in-memory tidak boleh menyimpan cookie sampai aplikasi ditutup.
+        history.insert(Self.sanitizeHistoryItem(item), at: 0)
         if history.count > 500 { history.removeLast(history.count - 500) }
         self.store.saveHistory(history)
     }
@@ -2460,11 +2626,16 @@ final class QueueManager: ObservableObject {
     /// Hapus entri riwayat (opsional ikut hapus file dari disk).
     func removeFromHistory(_ targets: [DownloadItem], deleteFiles: Bool = false) {
         let ids = Set(targets.map { $0.id })
-        if deleteFiles {
-            for item in history where ids.contains(item.id) { deleteFromDisk(item.destinationPath) }
-        }
+        let paths = deleteFiles
+            ? history.filter { ids.contains($0.id) }.map(\.destinationPath)
+            : []
         history.removeAll { ids.contains($0.id) }
         self.store.saveHistory(history)
+        // Memindahkan file besar ke Sampah bisa memblokir main thread.
+        guard !paths.isEmpty else { return }
+        Task.detached(priority: .utility) {
+            for path in paths { QueueManager.deleteFromDisk(path) }
+        }
     }
 
     /// Kembalikan salinan item yang baru saja dihapus (Undo). Menyimpan status,
@@ -2473,14 +2644,30 @@ final class QueueManager: ObservableObject {
     /// Sampah sengaja tidak dikembalikan otomatis.
     func restoreDeleted(_ restored: [DownloadItem], toHistory: Bool = false) {
         guard !restored.isEmpty else { return }
-        let existingItems = Set(items.map { $0.id })
-        let existingHistory = Set(history.map { $0.id })
-        for item in restored {
+        var existingItems = Set(items.map { $0.id })
+        var existingHistory = Set(history.map { $0.id })
+        // Iterasi terbalik karena setiap item disisipkan di indeks 0: urutan
+        // akhir harus sama dengan snapshot aslinya.
+        for original in restored.reversed() {
+            var item = original
             if toHistory {
                 guard !existingHistory.contains(item.id) else { continue }
+                // Riwayat tidak boleh menyimpan cookie/authorization.
+                item = Self.sanitizeHistoryItem(item)
+                existingHistory.insert(item.id)
                 history.insert(item, at: 0)
             } else {
                 guard !existingItems.contains(item.id) else { continue }
+                // Item yang dihapus saat masih aktif tidak punya task/engine
+                // lagi. Tanpa normalisasi, status `.downloading` + engineId
+                // basi membuat item menempati slot antrean selamanya.
+                if item.status == .downloading || item.status == .seeding {
+                    item.status = .queued
+                }
+                item.engineId = nil
+                item.speedBytesPerSec = 0
+                item.etaSeconds = 0
+                existingItems.insert(item.id)
                 items.insert(item, at: 0)
             }
             if !item.headers.isEmpty { KeychainStore.setItemHeaders(item.headers, for: item.id) }

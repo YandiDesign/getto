@@ -185,6 +185,10 @@ final class MediaEngine {
         // dalam template harus `%(filepath)s`; menulis `%(after_move:filepath)s`
         // membuat yt-dlp mencetak "NA" sehingga nama hasil tidak pernah akurat.
         args += ["--print", "after_move:GETTO_FINAL_PATH=%(filepath)s"]
+        // Progres terstruktur: README yt-dlp menyarankan --progress-template
+        // alih-alih mem-parse stdout human-readable (format bisa berubah/locale).
+        args += ["--progress-template",
+                 "download:GETTO_PROGRESS=%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s"]
         args += ["--no-simulate"]
         // URL selalu terakhir, setelah `--`, dan sudah tervalidasi.
         args += ["--", safeURL]
@@ -270,8 +274,27 @@ final class MediaEngine {
                             $0.total = 0
                         }
                     }
+                    // Progres terstruktur dari --progress-template.
+                    let progressMarker = "GETTO_PROGRESS="
+                    if let markerRange = line.range(of: progressMarker) {
+                        let parts = String(line[markerRange.upperBound...])
+                            .split(separator: "|", omittingEmptySubsequences: false)
+                            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        func number(_ raw: String?) -> Int64? {
+                            guard let raw, !raw.isEmpty, raw != "NA", raw != "None" else { return nil }
+                            return Int64(raw)
+                        }
+                        let downloaded = number(parts.first) ?? 0
+                        var total = parts.count > 1 ? number(parts[1]) : nil
+                        if total == nil || total == 0, parts.count > 2 { total = number(parts[2]) }
+                        let speed = parts.count > 3 ? (number(parts[3]) ?? 0) : 0
+                        if let total, total > 0 { state.mutate { $0.total = total } }
+                        let snapshot = state.snapshot()
+                        let grandTotal = snapshot.base + (total ?? snapshot.total)
+                        onProgress(snapshot.base + downloaded, grandTotal, speed,
+                                   ph("phase.downloading", "Mengunduh"))
                     // Contoh: "[download]  42.1% of ~10.5MiB at 2.1MiB/s ETA 00:03"
-                    if line.contains("[download]") && line.contains("%") {
+                    } else if line.contains("[download]") && line.contains("%") {
                         let total = MediaEngine.parseTotalBytes(line: line)
                         if total > 0 { state.mutate { $0.total = total } }
                         report(MediaEngine.parseProgress(line: line), MediaEngine.parseSpeed(line: line), ph("phase.downloading", "Mengunduh"))
