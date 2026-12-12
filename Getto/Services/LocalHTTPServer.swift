@@ -120,6 +120,11 @@ final class LocalHTTPServer: @unchecked Sendable {
                     let message = "\(err)"
                     Self.lastStartError = message
                     self?.setRunning(false)
+                    // Lepas listener yang gagal. Tanpa ini `start()` berikutnya
+                    // langsung `guard listener == nil` dan server mati sampai
+                    // aplikasi di-restart (mis. port sempat dipakai proses lain).
+                    self?.listener?.cancel()
+                    self?.listener = nil
                     Logger.log("localhttp gagal bind/listen di 127.0.0.1:\(Self.port): \(message)")
                 case .cancelled:
                     self?.setRunning(false)

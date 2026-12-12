@@ -24,14 +24,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Space → Quick Look; Escape → tutup detail (via KeyHandler).
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let vm = DownloadListViewModel.shared
+            // Riwayat juga harus bisa di-Quick Look; item selesai pindah ke history.
             let item = QueueManager.shared.items.first(where: { $0.id == vm.selectedId })
+                ?? QueueManager.shared.history.first(where: { $0.id == vm.selectedId })
             let responder = NSApp.keyWindow?.firstResponder
             let inText = (responder is NSTextView) || (responder is NSControl)
             let keyWindow = NSApp.keyWindow
+            // Popover (filter/urutkan) adalah jendela terpisah, bukan sheet.
+            // Tanpa deteksi ini Esc "menghapus seleksi" dan popover tidak menutup.
+            let popoverOpen = NSApp.windows.contains {
+                $0.isVisible && String(describing: type(of: $0)).lowercased().contains("popover")
+            }
             // Saat sheet tampil, keyWindow adalah jendela sheet itu sendiri,
             // jadi harus dicek sheetParent-nya juga (hanya attachedSheet tidak
             // cukup — kalau tidak, Esc dianggap untuk list dan isinya hilang).
             let sheetOpen = (keyWindow?.attachedSheet != nil) || (keyWindow?.sheetParent != nil)
+                || popoverOpen
             let cmd = event.modifierFlags.contains(.command)
             // ⌘A saat mode pilih → pilih semua yang terlihat di daftar.
             // Jangan rebut ⌘A bila fokus ada di kolom teks (field harus bisa
@@ -40,8 +48,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let selectAllKey = event.charactersIgnoringModifiers?.lowercased() == "a"
             if vm.selectionMode, cmd, selectAllKey, !event.modifierFlags.contains(.option),
                !inText, !sheetOpen {
-                let list = vm.filtered(QueueManager.shared.items)
+                // Samakan dengan daftar yang benar-benar terlihat (filter lanjutan).
+                let list = vm.filteredAdvanced(QueueManager.shared.items)
                 vm.setAllChecked(!vm.allChecked(in: list), in: list)
+                return nil
+            }
+            // Enter → buka halaman detail item terpilih (klik ganda setara).
+            if event.keyCode == 36, !sheetOpen, !inText, !vm.selectionMode,
+               let id = vm.selectedId {
+                NotificationCenter.default.post(name: .gettoShowInfo, object: id)
                 return nil
             }
             let action = KeyHandler.resolve(

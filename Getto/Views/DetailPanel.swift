@@ -30,9 +30,10 @@ struct DetailPanel: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
             // Veil tipis: panel kanan terbaca sebagai panel, bukan latar bebas.
+            // Latar utama sudah dipasang CompactRootView; memasang AppBackground
+            // lagi di sini menggandakan material blur.
             Color.primary.opacity(0.018)
         )
-        .background(AppBackground())
         .alert(NSLocalizedString("shutdown.confirm.title", value: "Matikan komputer setelah selesai?", comment: ""),
                isPresented: $showShutdownConfirm) {
             Button(NSLocalizedString("common.cancel", value: "Batal", comment: ""), role: .cancel) {}

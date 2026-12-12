@@ -103,7 +103,9 @@ assert_arch() { # file, arch -> verifikasi struktural Mach-O tanpa eksekusi
 download() { # url, tujuan
   local url="$1" dest="$2"
   log "  unduh $url"
-  curl -fL --retry 3 --connect-timeout 20 --max-time "$CURL_MAX_TIME" \
+  # Batasi ke HTTPS saja: redirect ke http:// atau file:// tidak boleh.
+  curl -fL --proto '=https' --proto-redir '=https' --tlsv1.2 \
+    --retry 3 --connect-timeout 20 --max-time "$CURL_MAX_TIME" \
     -o "$dest" "$url" || die "gagal mengunduh $url"
 }
 

@@ -1670,7 +1670,11 @@ final class QueueManager: ObservableObject {
             return true
         }
         let aria2Ready = aria2.isRunning
-        if !aria2Ready, items.contains(where: { $0.status == .queued && needsAria2($0) }) {
+        // Jangan spawn ulang saat mesin sudah gagal: `scheduleEngineRetry`
+        // mengatur backoff, dan percobaan tiap poll (0,5 dtk) hanya membuat
+        // proses aria2c dicoba berulang-ulang tanpa henti.
+        if !aria2Ready, engineHealth != .failed, engineHealth != .starting,
+           items.contains(where: { $0.status == .queued && needsAria2($0) }) {
             Task { await start() }
         }
         let maxC = effectiveMaxConcurrentDownloads
@@ -1770,16 +1774,19 @@ final class QueueManager: ObservableObject {
 
     func setSpeedLimit(_ targets: [DownloadItem], kbps: Int) {
         let ids = Set(targets.map { $0.id })
+        let limit = max(0, kbps)
+        // Idempoten: UI memanggil ini per ketikan; jangan tulis disk & RPC
+        // berulang bila nilainya sama.
+        guard items.contains(where: { ids.contains($0.id) && $0.speedLimitKBps != limit }) else { return }
         var activeGids: [String] = []
         for i in items.indices where ids.contains(items[i].id) {
-            items[i].speedLimitKBps = max(0, kbps)
+            items[i].speedLimitKBps = limit
             // URLSession tidak punya throttle per task; abaikan gid-nya.
             if let gid = items[i].engineId, !items[i].isMedia,
                !URLSessionEngine.isEngineID(gid) { activeGids.append(gid) }
         }
         save()
         let gids = activeGids
-        let limit = max(0, kbps)
         Task {
             for gid in gids { try? await self.aria2.setSpeedLimit(engineId: gid, kbps: limit) }
         }
@@ -1792,6 +1799,8 @@ final class QueueManager: ObservableObject {
         guard let value, let format else { return }
         let normalized = "\(format.rawValue):\(value)"
         let ids = Set(targets.map { $0.id })
+        // Idempoten terhadap ketikan yang tidak mengubah nilai efektif.
+        guard items.contains(where: { ids.contains($0.id) && $0.expectedChecksum != normalized }) else { return }
         for i in items.indices where ids.contains(items[i].id) {
             items[i].expectedChecksum = normalized
         }
@@ -2299,8 +2308,7 @@ final class QueueManager: ObservableObject {
                                         ? NSLocalizedString("err.cloudflare", value: "Situs memverifikasi browser (Cloudflare). Buka link di browser sampai verifikasi selesai, lalu BATAL unduhan di browser (cookie tetap tersimpan) dan kirim ulang dari sini — cookie & User-Agent terbaru ikut terbawa.", comment: "")
                                         : NSLocalizedString("err.interstitial", value: "Server mengembalikan halaman web, bukan file (kemungkinan butuh login/konfirmasi). Coba kirim ulang dari browser yang sudah login.", comment: "")
                                     NotificationService.shared.notifyFailed(fileName: doneName, reason: self.items[idx].errorMessage ?? "")
-                                    self.items[idx].engineId = nil
-                                    Task { await self.aria2.discard(engineId: gid) }
+                                    self.discardEngineResult(at: idx)
                                 } else {
                                     // Hash di luar MainActor; item tetap
                                     // berstatus downloading sampai selesai.
@@ -2312,8 +2320,7 @@ final class QueueManager: ObservableObject {
                                 self.items[idx].status = .failed
                                 self.items[idx].errorMessage = friendlyErrorMessage(err)
                                 NotificationService.shared.notifyFailed(fileName: self.items[idx].fileName, reason: self.items[idx].errorMessage ?? "")
-                                self.items[idx].engineId = nil
-                                Task { await self.aria2.discard(engineId: gid) }
+                                self.discardEngineResult(at: idx)
                                 // Penolakan akses (403/401/…) bisa berupa tantangan
                                 // Cloudflare — verifikasi sekali per item lalu
                                 // ganti pesannya dengan langkah yang konkret.

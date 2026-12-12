@@ -455,11 +455,11 @@ extension View {
 
 // MARK: - Gaya tombol Getto: tanpa focus ring, tetap ada feedback tekan
 
-/// Diminta produk: tombol tidak boleh menampilkan focus ring. Di macOS 13
-/// ring sistem tidak bisa dimatikan lewat `ButtonStyle` saja, jadi selain
-/// memakai style datar kita juga melepas fokus keyboard dari tombol.
-/// Efeknya tombol tetap bisa diklik/diakses lewat VoiceOver, tetapi tidak
-/// masuk rantai Tab dan tidak pernah menggambar ring.
+/// Tombol memakai style datar tanpa ring bawaan, TETAPI tetap bisa difokus
+/// lewat keyboard. Dulu di sini ada `.focusable(false)` yang membuat tombol
+/// tidak pernah masuk rantai Tab — itu menghilangkan navigasi keyboard dan
+/// akses VoiceOver Control sepenuhnya. Ring fokus kini dibiarkan apa adanya
+/// (lebih baik terlihat daripada tidak bisa diakses).
 struct FlatButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -472,6 +472,5 @@ extension View {
     /// Nama lama dipertahankan agar semua pemanggil tetap bekerja.
     func noFocusRing() -> some View {
         buttonStyle(FlatButtonStyle())
-            .focusable(false)
     }
 }

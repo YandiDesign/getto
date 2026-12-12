@@ -106,6 +106,13 @@ final class DownloadListViewModel: ObservableObject {
             h.combine(item.fileName)
             h.combine(item.totalBytes)
             h.combine(item.createdAt)
+            // Field yang dipakai filter/urutkan: tanpa ini daftar basi setelah
+            // "Perbarui Link", ubah jadwal, batas kecepatan, atau status gagal.
+            h.combine(item.urlString)
+            h.combine(item.startAt)
+            h.combine(item.speedLimitKBps)
+            h.combine(item.completedAt)
+            h.combine(item.errorMessage)
         }
         return h.finalize()
     }

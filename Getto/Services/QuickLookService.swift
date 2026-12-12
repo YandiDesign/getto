@@ -51,7 +51,8 @@ final class QuickLookService: NSObject, QLPreviewPanelDataSource, @unchecked Sen
     }
 
     func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> QLPreviewItem! {
-        lock.withLock { urls[index] as NSURL }
+        // Panel bisa meminta indeks dari snapshot lama setelah daftar berubah.
+        lock.withLock { urls.indices.contains(index) ? urls[index] as NSURL : nil }
     }
 }
 

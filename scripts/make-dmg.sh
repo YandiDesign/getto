@@ -8,6 +8,8 @@ DMG="$ROOT/build/Getto.dmg"
 STAGE="$ROOT/build/dmg-stage"
 
 [ -d "$APP" ] || { echo "Getto.app tidak ditemukan. Jalankan scripts/build.sh dulu."; exit 1; }
+# Pengaman: jangan pernah rm -rf path di luar build/ bila variabel berubah.
+case "$STAGE" in "$ROOT"/build/*) ;; *) echo "STAGE tidak aman: $STAGE"; exit 1 ;; esac
 rm -rf "$STAGE" "$DMG"
 mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"

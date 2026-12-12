@@ -13,6 +13,9 @@ enum Logger {
     private final class BufferState: @unchecked Sendable {
         let lock = NSLock()
         var lines: [String] = []
+        /// Dibuat sekali, bukan per pesan: `log` dipanggil sangat sering
+        /// (setiap baris aria2/yt-dlp dan tiap poll).
+        let stampFormatter = ISO8601DateFormatter()
     }
     private static let bufferState = BufferState()
     private static let maxLines = 1000
@@ -36,7 +39,7 @@ enum Logger {
         // %{public}@ sebelumnya membocorkan isi ke log sistem; pakai private.
         os_log("%{private}@", log: log, safe)
         bufferState.lock.lock()
-        let stamp = ISO8601DateFormatter().string(from: Date())
+        let stamp = bufferState.stampFormatter.string(from: Date())
         bufferState.lines.append("[\(stamp)] \(safe)")
         if bufferState.lines.count > maxLines {
             bufferState.lines.removeFirst(bufferState.lines.count - maxLines)
@@ -48,7 +51,8 @@ enum Logger {
     /// Dipakai otomatis oleh `log`, dan bisa dipanggil eksplisit caller.
     static func redact(_ text: String) -> String {
         var out = text
-        if let re = urlRegex {
+        // Regex mahal; pola URL hanya mungkin cocok bila ada "://".
+        if out.contains("://"), let re = urlRegex {
             let matches = re.matches(in: out, options: [],
                                      range: NSRange(location: 0, length: (out as NSString).length))
             // Mundur agar NSRange lama tetap valid setelah tiap penggantian.

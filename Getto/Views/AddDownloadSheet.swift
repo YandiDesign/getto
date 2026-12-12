@@ -36,6 +36,8 @@ struct AddDownloadSheet: View {
     @State private var speedLimitError = false
     /// Teks awal dari sheet (dilewatkan GettoApp saat quick-paste / ⌘V).
     @State private var initialText: String
+    /// Cegah submit ganda (Enter dua kali / klik cepat) sebelum sheet menutup.
+    @State private var submitting = false
 
     init(queue: QueueManager, initialText: String = "") {
         self.queue = queue
@@ -192,6 +194,8 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
                     .keyboardShortcut(.cancelAction)
                     .noFocusRing()
                 Button {
+                    guard !submitting else { return }
+                    submitting = true
                     // `add` adalah MainActor; Button meminta closure nonisolated.
                     let action = UncheckedBox(add)
                     Task { @MainActor in action.value() }
@@ -209,7 +213,7 @@ Button(NSLocalizedString("common.cancel", value: "Batal", comment: "")) { dismis
                 .buttonStyle(.plain)
                 .noFocusRing()
                 .keyboardShortcut(.defaultAction)
-                .disabled(linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(submitting || linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .accessibilityLabel(NSLocalizedString("common.download", value: "Unduh", comment: ""))
             }
             }

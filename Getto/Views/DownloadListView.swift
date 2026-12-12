@@ -96,7 +96,12 @@ struct DownloadListView: View {
             if vm.selection == .history { vm.pruneSelection(newValue) }
         }
         .onChange(of: vm.selectedIds) { ids in
-            if vm.layout == .table, !vm.selectionMode, let first = ids.first { selectedId = first }
+            // `ids` adalah Set: urutkan agar panel detail tidak menampilkan
+            // item acak setiap kali seleksi berubah.
+            if vm.layout == .table, !vm.selectionMode,
+               let first = ids.sorted(by: { $0.uuidString < $1.uuidString }).first {
+                selectedId = first
+            }
         }
         .onAppear {
             vm.refreshDisplayItems(source)
@@ -104,7 +109,10 @@ struct DownloadListView: View {
             // Lepas tombol mouse = drag selesai/dibatalkan. Daftar langsung
             // hidup lagi, termasuk saat drag dibatalkan dengan Esc.
             if mouseUpMonitor == nil {
-                mouseUpMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp]) { event in
+                mouseUpMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp, .keyDown]) { event in
+                    // Drag bisa berakhir tanpa mouse-up (Esc). Tanpa cabang ini
+                    // UI antrean tetap beku sampai klik berikutnya.
+                    if event.type == .keyDown && event.keyCode != 53 { return event }
                     UiFreeze.shared.end()
                     return event
                 }
@@ -347,6 +355,7 @@ struct DownloadListView: View {
                         onRequestDelete: { requestDelete($0) }
                     )
                     .onTapGesture { handleTap(model) }
+                    .simultaneousGesture(TapGesture(count: 2).onEnded { openDetail(model) })
                     .onDrag {
                         // Hentikan update UI antrean selama drag, TANPA mengubah
                         // state SwiftUI: tidak ada render ulang di lift-off.
@@ -397,6 +406,7 @@ struct DownloadListView: View {
                     )
                     .equatable()
                     .onTapGesture { handleTap(model) }
+                    .simultaneousGesture(TapGesture(count: 2).onEnded { openDetail(model) })
                     .onDrag {
                         // Hentikan update UI antrean selama drag, TANPA mengubah
                         // state SwiftUI: tidak ada render ulang di lift-off.
@@ -471,6 +481,8 @@ struct DownloadListView: View {
                         showUndoToast = false
                         undoSnapshot = []
                         undoHistoryIDs = []
+                        // Lepas closure snapshot agar tidak tertahan selamanya.
+                        DeleteUndoCoordinator.shared.clear()
                     }
                 }
         }
@@ -568,6 +580,13 @@ struct DownloadListView: View {
     private func select(_ model: DownloadRowModel) {
         selectedId = model.id
         NSApp.keyWindow?.makeFirstResponder(nil)
+    }
+
+    /// Klik ganda membuka halaman detail (sebelumnya hanya lewat menu konteks).
+    private func openDetail(_ model: DownloadRowModel) {
+        guard !vm.selectionMode else { return }
+        selectedId = model.id
+        NotificationCenter.default.post(name: .gettoShowInfo, object: model.id)
     }
 
     // MARK: - Tabel kompak (sortable + multi-select)
@@ -1226,13 +1245,18 @@ struct DownloadCard: View, Equatable {
     private var thumb: some View {
         if ["png", "jpg", "jpeg", "gif", "webp", "heic"].contains(model.ext),
            model.status == .completed {
-            AsyncImage(url: URL(fileURLWithPath: model.destinationPath)) { img in
-                img.resizable().scaledToFill()
-            } placeholder: {
+            // AsyncImage memakai URLSession dan tidak bisa membaca file://,
+            // jadi thumbnail gambar lokal dulu tidak pernah muncul. NSImage
+            // membaca langsung dari disk.
+            if let image = NSImage(contentsOfFile: model.destinationPath) {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 46, height: 46)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            } else {
                 FileTile(fileName: model.name)
             }
-            .frame(width: 46, height: 46)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         } else {
             FileTile(fileName: model.name, showPlayBadge: ["mp4", "mkv", "webm", "mov", "avi"].contains(model.ext))
         }
@@ -1550,19 +1574,20 @@ final class DeleteUndoCoordinator: NSObject {
     ///   bila nil, tombol toast yang jadi satu-satunya jalur undo.
     func register(undoManager: UndoManager?, restore: @escaping () -> Void) {
         restoreBlock = restore
-        // Hanya satu penghapusan yang aktif; action lama usang.
-        undoManager?.removeAllActions()
-        undoManager?.registerUndo(withTarget: self,
-                                  selector: #selector(performRestore),
-                                  object: nil)
+        // JANGAN `removeAllActions()`: itu juga menghapus undo milik kolom
+        // pencarian/TextField. Setiap penghapusan mendaftarkan action-nya
+        // sendiri dengan closure yang ditangkap, jadi undo berurutan benar.
+        undoManager?.registerUndo(withTarget: self) { target in
+            target.performRestore(restore)
+        }
     }
 
     func clear() {
         restoreBlock = nil
     }
 
-    @objc private func performRestore() {
-        restoreBlock?()
+    private func performRestore(_ restore: @escaping () -> Void) {
+        restore()
     }
 
     /// Pulihkan item ke daftar DAN ke Riwayat sesuai keanggotaan awal.

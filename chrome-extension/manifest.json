@@ -13,7 +13,8 @@
     "notifications",
     "nativeMessaging",
     "scripting",
-    "alarms"
+    "alarms",
+    "clipboardRead"
   ],
   "host_permissions": [
     "<all_urls>"

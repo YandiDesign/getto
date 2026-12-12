@@ -84,6 +84,7 @@ hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$MOUNT" >/dev/null
 MOUNTED=1
 APP="$(find "$MOUNT" -maxdepth 1 -type d -name '*.app' -print -quit)"
 [ -n "$APP" ] || die "tidak ada .app di root DMG: $DMG"
-spctl -a -vv -t install "$APP"
+# -t exec untuk .app; -t install hanya untuk paket installer.
+spctl -a -vv -t exec "$APP"
 
 log "OK: $DMG dinotarisasi, di-staple, dan lolos Gatekeeper."

@@ -19,7 +19,7 @@ const manifest = JSON.parse(readFileSync(join(source, "manifest.json"), "utf8"))
 
 // Buang yang tidak dikenal Safari Web Extension.
 delete manifest.key;
-manifest.permissions = manifest.permissions.filter((p) =>
+manifest.permissions = (manifest.permissions ?? []).filter((p) =>
   ["contextMenus", "activeTab", "cookies", "storage", "scripting", "alarms"]
     .includes(p)
 );

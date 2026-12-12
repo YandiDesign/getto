@@ -109,8 +109,9 @@ struct SetSpeedLimitIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         await MainActor.run {
+            // Hanya batas GLOBAL: menimpa batas per-item menghapus pengaturan
+            // khusus yang sudah dibuat pengguna untuk unduhan tertentu.
             QueueManager.shared.settings.globalSpeedLimitKBps = max(0, kbps)
-            QueueManager.shared.setSpeedLimit(QueueManager.shared.items, kbps: max(0, kbps))
         }
         return .result(dialog: IntentDialog(stringLiteral: String(format:
             intentString("intent.speed.dialog", "Speed limit set to %d KB/s."), max(0, kbps))))
@@ -126,7 +127,9 @@ struct ScheduleDownloadsIntent: AppIntent {
     func perform() async throws -> some IntentResult & ProvidesDialog {
         await MainActor.run {
             let q = QueueManager.shared
-            q.schedule(q.items, at: Date().addingTimeInterval(Double(max(0, minutes)) * 60))
+            // Jangan menjadwalkan ulang item yang sudah selesai.
+            q.schedule(q.items.filter { $0.status != .completed },
+                       at: Date().addingTimeInterval(Double(max(0, minutes)) * 60))
         }
         return .result(dialog: IntentDialog(stringLiteral: String(format:
             intentString("intent.schedule.dialog", "Downloads scheduled in %d minute(s)."), max(0, minutes))))

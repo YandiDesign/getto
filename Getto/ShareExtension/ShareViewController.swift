@@ -55,7 +55,9 @@ final class ShareViewController: NSViewController {
     private func extractItems() {
         guard let items = extensionContext?.inputItems as? [NSExtensionItem] else { return }
         let providers = items.flatMap { $0.attachments ?? [] }
-        guard !providers.isEmpty else { return }
+        // Tanpa lampiran, jangan biarkan UI tertahan di "Menyiapkan tautan…":
+        // refreshInfo menampilkan pesan kosong dan mematikan tombol Kirim.
+        guard !providers.isEmpty else { refreshInfo(); return }
         // DispatchGroup aman dipakai lintas thread tetapi bukan Sendable;
         // bungkus agar bisa ditangkap closure @Sendable milik NSItemProvider.
         let group = SendableGroup()

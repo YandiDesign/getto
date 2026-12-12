@@ -80,7 +80,10 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
         if response.actionIdentifier == "SHOW_IN_FINDER",
            let path = response.notification.request.content.userInfo["path"] as? String {
-            NSWorkspace.shared.selectFile(path, inFileViewerRootedAtPath: (path as NSString).deletingLastPathComponent)
+            // Delegate notifikasi tidak dijamin main thread; AppKit harus di main.
+            DispatchQueue.main.async {
+                NSWorkspace.shared.selectFile(path, inFileViewerRootedAtPath: (path as NSString).deletingLastPathComponent)
+            }
         }
         completionHandler()
     }

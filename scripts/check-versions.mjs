@@ -8,9 +8,11 @@ import { dirname, join } from "node:path";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => readFileSync(join(root, rel), "utf8");
+// Hentikan segera: jika hanya `exitCode` yang diset, eksekusi lanjut dan
+// error berikutnya (mis. marketing[0] undefined) menyesatkan.
 const fail = (msg) => {
   console.error("::error::" + msg);
-  process.exitCode = 1;
+  process.exit(1);
 };
 
 const pbx = read("Getto.xcodeproj/project.pbxproj");
@@ -31,6 +33,12 @@ if (!plist.includes("<string>$(MARKETING_VERSION)</string>")) {
 }
 if (!plist.includes("<string>$(CURRENT_PROJECT_VERSION)</string>")) {
   fail("Info.plist harus memakai $(CURRENT_PROJECT_VERSION), bukan versi hardcoded");
+}
+// Duplikat key: plist memakai yang terakhir, jadi nilai hardcoded bisa menang
+// diam-diam meski `includes` di atas lolos.
+for (const key of ["CFBundleVersion", "CFBundleShortVersionString"]) {
+  const count = plist.split(`<key>${key}</key>`).length - 1;
+  if (count !== 1) fail(`Info.plist punya ${count} entri ${key}; harus tepat 1`);
 }
 
 for (const rel of ["chrome-extension/manifest.json", "chrome-extension/manifest-firefox.json"]) {

@@ -172,7 +172,10 @@ final class PersistenceStore: PersistenceStoring, @unchecked Sendable {
     }
 
     private func backupCorrupt(_ data: Data, name: String) {
-        let url = baseURL.appendingPathComponent("\(name).corrupt-\(Int(Date().timeIntervalSince1970)).json")
+        // Milidetik + UUID: dua korupsi dalam detik yang sama tidak boleh saling menimpa.
+        let stamp = Int(Date().timeIntervalSince1970 * 1000)
+        let unique = UUID().uuidString.prefix(8)
+        let url = baseURL.appendingPathComponent("\(name).corrupt-\(stamp)-\(unique).json")
         try? writeSecure(data, to: url)
         Logger.log("\(name).json korup — cadangan dibuat di \(url.lastPathComponent)")
     }
