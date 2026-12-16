@@ -26,8 +26,10 @@ final class ShareViewController: NSViewController {
         infoField = info
 
         let cancel = NSButton(title: "Batal", target: self, action: #selector(cancel))
+        cancel.focusRingType = .none
         cancel.keyEquivalent = "\u{1b}"
         let send = NSButton(title: "Kirim", target: self, action: #selector(send))
+        send.focusRingType = .none
         send.keyEquivalent = "\r"
         send.isEnabled = false
         sendButton = send

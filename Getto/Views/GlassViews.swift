@@ -1,6 +1,48 @@
 import SwiftUI
 import AppKit
 
+// MARK: - Palet Getto: satu ramp netral ink-graphite + satu aksen
+
+/// Warna adaptif terang/gelap tanpa bergantung pada skema di call site.
+private func gettoColor(dark: NSColor, light: NSColor) -> Color {
+    Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+    })
+}
+
+extension Color {
+    /// Latar jendela.
+    static let gettoBackground = gettoColor(
+        dark: NSColor(srgbRed: 0.063, green: 0.067, blue: 0.075, alpha: 1),
+        light: NSColor(srgbRed: 0.961, green: 0.965, blue: 0.973, alpha: 1))
+    /// Permukaan kartu dan panel.
+    static let gettoSurface = gettoColor(
+        dark: NSColor(srgbRed: 0.086, green: 0.094, blue: 0.110, alpha: 1),
+        light: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+    /// Permukaan naik: kontrol aktif, input, tile.
+    static let gettoRaised = gettoColor(
+        dark: NSColor(srgbRed: 0.118, green: 0.129, blue: 0.149, alpha: 1),
+        light: NSColor(srgbRed: 0.929, green: 0.937, blue: 0.949, alpha: 1))
+    /// Teks meta dan ikon sekunder.
+    static let gettoMuted = gettoColor(
+        dark: NSColor(srgbRed: 0.522, green: 0.545, blue: 0.580, alpha: 1),
+        light: NSColor(srgbRed: 0.431, green: 0.455, blue: 0.490, alpha: 1))
+    /// Satu-satunya aksen. Biru Getto, dipakai jarang.
+    static let gettoAccent = gettoColor(
+        dark: NSColor(srgbRed: 0.298, green: 0.553, blue: 1, alpha: 1),
+        light: NSColor(srgbRed: 0.114, green: 0.357, blue: 0.839, alpha: 1))
+    /// Semantik: hanya untuk makna.
+    static let gettoPositive = gettoColor(
+        dark: NSColor(srgbRed: 0.298, green: 0.765, blue: 0.541, alpha: 1),
+        light: NSColor(srgbRed: 0.082, green: 0.502, blue: 0.239, alpha: 1))
+    static let gettoNegative = gettoColor(
+        dark: NSColor(srgbRed: 0.898, green: 0.282, blue: 0.302, alpha: 1),
+        light: NSColor(srgbRed: 0.788, green: 0.165, blue: 0.165, alpha: 1))
+
+    /// Garis rambut netral.
+    static var gettoHairline: Color { Color.primary.opacity(0.08) }
+}
+
 // MARK: - Font semantik (Dynamic Type)
 
 /// Font Getto: mengikuti **Dynamic Type** sistem DAN skala UI pengguna.
@@ -99,64 +141,46 @@ func iconForFile(_ name: String) -> String {
     }
 }
 
-// MARK: - Latar jendela (gradien vertikal halus, terang/gelap adaptif)
+// MARK: - Latar jendela
 
-/// Gradien vertikal tipis, bukan warna datar. Tiap kolom memakai gradien yang
-/// sama dan tingginya sama, jadi tidak ada "sambungan" antar kolom.
+/// Permukaan netral yang tenang. Tanpa gradien antar-hue dan tanpa warna di
+/// latar: isi layar yang membawa warna.
 struct AppBackground: View {
-    @Environment(\.colorScheme) var scheme
-
     var body: some View {
-        LinearGradient(
-            colors: scheme == .dark
-                ? [Color(red: 0.052, green: 0.070, blue: 0.125),
-                   Color(red: 0.078, green: 0.105, blue: 0.180)]
-                : [Color(red: 0.945, green: 0.952, blue: 0.970),
-                   Color(red: 0.878, green: 0.898, blue: 0.935)],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-        .ignoresSafeArea()
+        Color.gettoBackground
+            .ignoresSafeArea()
     }
 }
 
-// MARK: - Kartu kaca
+// MARK: - Kartu
 
 struct GlassCard: ViewModifier {
-    var radius: CGFloat = 16
+    var radius: CGFloat = 12
     var tint: Color? = nil
-    /// Outline hanya untuk kartu yang dipilih/aktif; kartu biasa tanpa outline.
+    /// Outline hanya untuk kartu yang dipilih/aktif.
     var showStroke: Bool = true
-    @Environment(\.colorScheme) private var scheme
 
     func body(content: Content) -> some View {
-        // Bayangan diterapkan HANYA pada latar, bukan pada `content`.
-        // `.shadow` pada view yang memuat Text menyuruh SwiftUI menggabungkan
-        // glyph ke layer translusen → teks tampak kabur/ber-halo.
         content
             .background(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                    .shadow(color: .black.opacity(scheme == .dark ? 0.18 : 0.08), radius: 12, y: 5)
-            )
-            .background(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill((tint ?? .white).opacity(tint == nil ? 0.05 : 0.12))
+                    .fill(Color.gettoSurface)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(
-                        tint == nil
-                            ? Color.primary.opacity(scheme == .dark ? 0.09 : 0.07)
-                            : Color.white.opacity(showStroke ? 0.14 : 0),
-                        lineWidth: 1
-                    )
+                    .strokeBorder(stroke, lineWidth: 1)
             )
+    }
+
+    /// Kedalaman datang dari permukaan dan garis rambut, bukan bayangan.
+    private var stroke: Color {
+        guard let tint else { return Color.gettoHairline }
+        return showStroke ? tint.opacity(0.55) : Color.clear
     }
 }
 
 extension View {
-    func glassCard(radius: CGFloat = 18, tint: Color? = nil, showStroke: Bool = true) -> some View {
+    func glassCard(radius: CGFloat = 12, tint: Color? = nil, showStroke: Bool = true) -> some View {
         modifier(GlassCard(radius: radius, tint: tint, showStroke: showStroke))
     }
 }
@@ -172,19 +196,18 @@ struct UtilityIconButton: View {
     let action: () -> Void
 
     @State private var hovering = false
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 13, weight: .medium))
-                .foregroundColor(active ? .white : .primary.opacity(0.78))
-                .frame(width: 30, height: 30)
+                .foregroundColor(active ? .primary : .secondary)
+                .frame(width: 28, height: 28)
                 .background(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(fill)
                 )
-                .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
         .noFocusRing()
@@ -195,12 +218,11 @@ struct UtilityIconButton: View {
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    /// Tile tipis selalu tampil: lima ikon terbaca sebagai satu baris tombol
-    /// berukuran sama, bukan glyph lepas dengan berat optik berbeda.
+    /// Hanya keadaan aktif dan hover yang punya permukaan; sisanya tenang.
     private var fill: Color {
-        if active { return Color.accentColor }
-        if hovering { return Color.primary.opacity(scheme == .dark ? 0.16 : 0.10) }
-        return Color.primary.opacity(scheme == .dark ? 0.06 : 0.045)
+        if active { return Color.gettoRaised }
+        if hovering { return Color.primary.opacity(0.06) }
+        return .clear
     }
 }
 
@@ -235,64 +257,49 @@ struct GlassIconButton: View {
                         .font(.system(size: 15, weight: .medium))
                 }
             }
-            .foregroundColor(active ? .white : .primary)
-            .frame(width: 38, height: 38)
-            .contentShape(Circle())
+            .foregroundColor(active ? .primary : .secondary)
+            .frame(width: 32, height: 32)
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .background(
-                (active ? Color.blue : Color.clear)
-                    .opacity(active ? 1 : 0),
-                in: Circle()
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(active ? Color.gettoRaised : Color.gettoSurface)
             )
-            .background(.ultraThinMaterial, in: Circle())
         }
         .buttonStyle(.plain)
         .noFocusRing()
-        .overlay(Circle().strokeBorder(active ? Color.blue : Color.white.opacity(0.3), lineWidth: 1.5))
-        .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
-        .contentShape(Circle())
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.gettoHairline, lineWidth: 1)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .help(help + (active ? " (\(NSLocalizedString("common.active", value: "active", comment: "Suffix pada tooltip tombol aktif")))" : ""))
         .accessibilityLabel(help)
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 }
 
-// MARK: - Tile ikon file berwarna
+// MARK: - Tile ikon file
 
-func tileColor(for fileName: String) -> Color {
-    let ext = (fileName as NSString).pathExtension.lowercased()
-    switch ext {
-    case "mp4", "mkv", "webm", "mov", "avi": return .blue
-    case "mp3", "m4a", "opus", "flac", "wav", "aac", "ogg": return .pink
-    case "png", "jpg", "jpeg", "gif", "webp", "heic": return .green
-    case "zip", "rar", "7z", "tar", "gz", "dmg", "pkg", "iso": return .orange
-    case "pdf", "doc", "docx", "txt", "md": return .red
-    case "torrent", "magnet": return .purple
-    default: return .blue
-    }
-}
-
+/// Glyph monokrom di atas permukaan netral. Jenis berkas dibaca dari ikonnya,
+/// bukan dari warna, sehingga daftar tetap tenang.
 struct FileTile: View {
     let fileName: String
-    var size: CGFloat = 46
-    var showPlayBadge: Bool = false
+    var size: CGFloat = 40
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                .fill(tileColor(for: fileName).gradient)
-                .frame(width: size, height: size)
-                .shadow(color: tileColor(for: fileName).opacity(0.4), radius: 6, y: 3)
-            Image(systemName: iconForFile(fileName))
-                .font(.system(size: (size * 0.44).rounded(.toNearestOrAwayFromZero), weight: .semibold))
-                .foregroundColor(.white)
-            if showPlayBadge {
-                Image(systemName: "play.circle.fill")
-                    .font(.system(size: (size * 0.34).rounded(.toNearestOrAwayFromZero)))
-                    .foregroundColor(.white)
-                    .background(Circle().fill(.black.opacity(0.35)))
-                    .offset(x: size * 0.28, y: size * 0.28)
-            }
-        }
+        RoundedRectangle(cornerRadius: min(10, size * 0.28), style: .continuous)
+            .fill(Color.gettoRaised)
+            .frame(width: size, height: size)
+            .overlay(
+                RoundedRectangle(cornerRadius: min(10, size * 0.28), style: .continuous)
+                    .strokeBorder(Color.gettoHairline, lineWidth: 1)
+            )
+            .overlay(
+                Image(systemName: iconForFile(fileName))
+                    .font(.system(size: (size * 0.42).rounded(.toNearestOrAwayFromZero), weight: .regular))
+                    .foregroundColor(.secondary)
+            )
+            .accessibilityHidden(true)
     }
 }
 
@@ -307,13 +314,14 @@ struct CapsuleProgressBar: View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(Color.primary.opacity(0.14))
+                    .fill(Color.primary.opacity(0.10))
                     .frame(height: height)
                 Capsule()
-                    .fill(Color.white.gradient)
-                    .frame(width: max(0, geo.size.width * min(1, max(0, progress))), height: height)
-                    .shadow(color: .white.opacity(0.5), radius: 3)
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: progress)
+                    .fill(Color.gettoAccent)
+                    .frame(width: geo.size.width, height: height)
+                    // Animasi transform, bukan lebar: tetap mulus di perangkat lemah.
+                    .scaleEffect(x: min(1, max(0, progress)), anchor: .leading)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: progress)
             }
         }
         .frame(height: height)
@@ -332,10 +340,10 @@ struct SpeedSparkline: View {
         GeometryReader { geo in
             let pts = points(in: geo.size)
             ZStack {
-                smoothPath(pts)
-                    .stroke(color.opacity(0.9), lineWidth: 1.6)
                 areaPath(pts, size: geo.size)
-                    .fill(LinearGradient(colors: [color.opacity(0.45), color.opacity(0.05)], startPoint: .top, endPoint: .bottom))
+                    .fill(color.opacity(0.10))
+                smoothPath(pts)
+                    .stroke(color, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
             }
         }
     }
@@ -455,11 +463,6 @@ extension View {
 
 // MARK: - Gaya tombol Getto: tanpa focus ring, tetap ada feedback tekan
 
-/// Tombol memakai style datar tanpa ring bawaan, TETAPI tetap bisa difokus
-/// lewat keyboard. Dulu di sini ada `.focusable(false)` yang membuat tombol
-/// tidak pernah masuk rantai Tab — itu menghilangkan navigasi keyboard dan
-/// akses VoiceOver Control sepenuhnya. Ring fokus kini dibiarkan apa adanya
-/// (lebih baik terlihat daripada tidak bisa diakses).
 struct FlatButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -469,8 +472,18 @@ struct FlatButtonStyle: ButtonStyle {
 }
 
 extension View {
-    /// Nama lama dipertahankan agar semua pemanggil tetap bekerja.
+    /// Batasi ke tombol agar kolom teks tetap bisa menerima fokus.
+    @ViewBuilder
     func noFocusRing() -> some View {
-        buttonStyle(FlatButtonStyle())
+        let button = buttonStyle(FlatButtonStyle())
+        #if compiler(>=5.9)
+        if #available(macOS 14, *) {
+            button.focusEffectDisabled()
+        } else {
+            button.focusable(false)
+        }
+        #else
+        button.focusable(false)
+        #endif
     }
 }

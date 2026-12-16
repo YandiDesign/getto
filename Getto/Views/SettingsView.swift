@@ -586,6 +586,7 @@ struct SettingsView: View {
                         .noFocusRing()
                     } else {
                         Button(tr("settings.openFolder", "Buka folder ekstensi")) { }
+                            .noFocusRing()
                             .disabled(true)
                             .help(tr("settings.openFolder.missing", "Folder chrome-extension tidak dibundel dalam aplikasi ini."))
                     }

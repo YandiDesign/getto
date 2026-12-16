@@ -407,4 +407,11 @@
 "settings.retriesNote" = "Retry unduhan mengulang satu berkas; retry mesin menyalakan ulang aria2 setelah gagal total.";
 "add.forceMedia" = "Anggap sebagai video/audio (coba yt-dlp)";
 "menubar.folder" = "Buka Folder Unduhan";
+"app.tagline" = "Pengelola unduhan";
+"stats.speed" = "Kecepatan";
+"quick.addTitle" = "Tambah unduhan";
+"tab.downloads" = "Unduhan";
+"tab.categories" = "Kategori";
+"tab.analytics" = "Statistik";
+"tab.settings" = "Pengaturan";
 

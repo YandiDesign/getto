@@ -51,6 +51,26 @@ final class UiFreeze: @unchecked Sendable {
     }
 }
 
+/// `contentView` menggantikan seluruh ikon Dock, jadi gambar ikon dan bar bersama.
+final class DockProgressView: NSView {
+    var fraction = 0.0
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSApp.applicationIconImage.draw(in: bounds)
+        let track = NSRect(x: bounds.width * 0.1, y: bounds.height * 0.08,
+                           width: bounds.width * 0.8, height: bounds.height * 0.1)
+        let radius = track.height / 2
+        let path = NSBezierPath(roundedRect: track, xRadius: radius, yRadius: radius)
+        NSColor.black.withAlphaComponent(0.75).setFill()
+        path.fill()
+        let inner = track.insetBy(dx: 1.5, dy: 1.5)
+        let bar = NSBezierPath(roundedRect: inner, xRadius: inner.height / 2, yRadius: inner.height / 2)
+        bar.addClip()
+        NSColor.white.setFill()
+        NSRect(x: inner.minX, y: inner.minY, width: inner.width * fraction, height: inner.height).fill()
+    }
+}
+
 /// Antrean unduhan: batas konkurensi, persistensi, polling status aria2.
 /// Status UI (`items`, `history`, `@Published`) diisolasi ke main actor.
 @MainActor
@@ -1357,6 +1377,7 @@ final class QueueManager: ObservableObject {
             return
         }
         items[idx].status = .paused
+        items[idx].speedBytesPerSec = 0
         if let gid = items[idx].engineId {
             if URLSessionEngine.isEngineID(gid) {
                 Task { try? await URLSessionEngine.shared.pause(engineId: gid) }
@@ -1819,6 +1840,7 @@ final class QueueManager: ObservableObject {
     private func launch(_ item: DownloadItem) {
         guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
         items[idx].status = .downloading
+        items[idx].speedBytesPerSec = 0
         items[idx].errorMessage = nil
         mediaTasks[item.id]?.cancel()
         mediaGen[item.id, default: 0] += 1
@@ -2074,7 +2096,9 @@ final class QueueManager: ObservableObject {
         ) { @Sendable [weak self] downloaded, total, speed, phase in
             guard let strongSelf = self else { return }
             DispatchQueue.main.async {
-                guard let idx = strongSelf.items.firstIndex(where: { $0.id == mediaItemID }) else { return }
+                guard strongSelf.mediaGen[mediaItemID] == gen,
+                      let idx = strongSelf.items.firstIndex(where: { $0.id == mediaItemID }),
+                      strongSelf.items[idx].status == .downloading else { return }
                 // Throttle ~5 Hz: progres tetap mulus, main thread tidak banjir.
                 let now = Date()
                 if now.timeIntervalSince(strongSelf.lastMediaUIUpdate[mediaItemID] ?? .distantPast) < 0.2 {
@@ -2093,11 +2117,9 @@ final class QueueManager: ObservableObject {
                     updated.etaSeconds = remain / speed
                 }
                 strongSelf.items[idx] = updated
-                strongSelf.updateDockBadge()
                 // Simpan berkala agar progres video tidak hilang bila app ditutup
-                if Date().timeIntervalSince(strongSelf.lastProgressSave) > 2 {
-                    strongSelf.lastProgressSave = Date()
-                    strongSelf.recordSpeedSample()
+                if now.timeIntervalSince(strongSelf.lastProgressSave) > 2 {
+                    strongSelf.lastProgressSave = now
                     strongSelf.save()
                 }
             }
@@ -2214,7 +2236,9 @@ final class QueueManager: ObservableObject {
                     }
                     self.rpcFailCount.removeValue(forKey: gid)
                         mainRun {
-                            guard let idx = self.items.firstIndex(where: { $0.id == item.id }) else { return }
+                            guard let idx = self.items.firstIndex(where: { $0.id == item.id }),
+                                  self.items[idx].engineId == gid,
+                                  self.items[idx].status == .downloading || self.items[idx].status == .seeding else { return }
                             // Satu assignment: tiap mutasi elemen @Published
                             // memicu render ulang seluruh daftar.
                             var updated = self.items[idx]
@@ -2365,11 +2389,14 @@ final class QueueManager: ObservableObject {
                 mainRun {
                     self.save()
                     self.launchNextIfNeeded()
-                    self.updateDockBadge()
-                    self.recordSpeedSample()
                     self.maybeScheduleShutdown()
                 }
             }
+            // Satu sampel tiap 0,5 detik untuk semua mesin, termasuk ketika
+            // hanya yt-dlp yang aktif. Tetap bersihkan Dock saat jeda/batal.
+            let active = items.filter { $0.status == .downloading }
+            recordSpeedSample(active)
+            updateDockBadge(active: active)
         }
     }
 
@@ -2594,38 +2621,31 @@ final class QueueManager: ObservableObject {
         return markers.contains { head.contains($0) }
     }
 
-    func recordSpeedSample() {
-        let total = items
-            .filter { $0.status == .downloading }
-            .reduce(Int64(0)) { $0 + $1.speedBytesPerSec }
+    private func recordSpeedSample(_ active: [DownloadItem]) {
+        guard !active.isEmpty else {
+            if !speedHistory.isEmpty { speedHistory.removeAll() }
+            return
+        }
+        let total = active.reduce(Int64(0)) { $0 + $1.speedBytesPerSec }
         speedHistory.append(Double(total))
         if speedHistory.count > 60 { speedHistory.removeFirst(speedHistory.count - 60) }
     }
 
-    /// Progress bar di ikon Dock (ditambahkan pada macOS 10.15+ lewat
-    /// `NSApp.dockTile.contentView`). Dibuat sekali agar tidak berkedip tiap tick.
-    private lazy var dockProgressIndicator: NSProgressIndicator = {
-        let p = NSProgressIndicator(frame: NSRect(x: 0, y: 0, width: 128, height: 10))
-        p.style = .bar
-        p.isIndeterminate = false
-        p.minValue = 0
-        p.maxValue = 1
-        p.doubleValue = 0
-        p.usesThreadedAnimation = false
-        return p
-    }()
-
-    /// Nilai bar Dock terakhir yang digambar. `display()` memaksa Dock
-    /// menggambar ulang; memanggilnya tiap tick membebani main thread dan
-    /// ikut memperlambat interaksi window.
-    private var lastDockFraction: Double = -1
+    private lazy var dockProgress = DockProgressView(frame: NSRect(origin: .zero, size: NSApp.dockTile.size))
 
     private func updateDockBadge() {
-        let active = items.filter { $0.status == .downloading }
-        NSApp.dockTile.badgeLabel = active.isEmpty ? nil : "\(active.count)"
+        updateDockBadge(active: items.filter { $0.status == .downloading })
+    }
+
+    private func updateDockBadge(active: [DownloadItem]) {
+        let tile = NSApp.dockTile
+        let badge = active.isEmpty ? nil : "\(active.count)"
+        if tile.badgeLabel != badge { tile.badgeLabel = badge }
         guard !active.isEmpty else {
-            if NSApp.dockTile.contentView != nil { NSApp.dockTile.contentView = nil }
-            lastDockFraction = -1
+            if tile.contentView != nil {
+                tile.contentView = nil
+                tile.display()
+            }
             return
         }
         // Rata-rata berbobot ukuran: unduhan besar tidak "kalah" oleh banyak
@@ -2639,14 +2659,12 @@ final class QueueManager: ObservableObject {
             weighted += fraction * expected
             total += expected
         }
-        let bar = dockProgressIndicator
         let fraction = total > 0 ? weighted / total : 0
-        let needsAttach = NSApp.dockTile.contentView !== bar
-        guard needsAttach || abs(fraction - lastDockFraction) > 0.005 else { return }
-        lastDockFraction = fraction
-        bar.doubleValue = fraction
-        if needsAttach { NSApp.dockTile.contentView = bar }
-        NSApp.dockTile.display()
+        let needsAttach = tile.contentView !== dockProgress
+        guard needsAttach || abs(fraction - dockProgress.fraction) > 0.005 else { return }
+        dockProgress.fraction = fraction
+        if needsAttach { tile.contentView = dockProgress }
+        tile.display()
     }
 
     /// Settings bisa berubah tiap ketikan di panel Pengaturan — tulis sekali

@@ -68,6 +68,7 @@ struct GettoApp: App {
                 Text(NSLocalizedString("firstrun.message", value: "Pastikan Anda memiliki hak untuk mengunduh konten dan mematuhi ketentuan layanan situs serta hukum hak cipta yang berlaku. Getto tidak menyertakan fitur melewati DRM dan tidak mengirim data ke pihak ketiga.", comment: ""))
             }
             .preferredColorScheme(appearanceScheme)
+            .environment(\.controlActiveState, .key)
         }
         .windowStyle(.hiddenTitleBar)
         // Satu jendela kecil dan ringkas; pengguna tetap bisa mengubah ukurannya
@@ -219,6 +220,7 @@ private struct CompactRootView: View {
         }
         .background(AppBackground())
         .buttonStyle(FlatButtonStyle())
+        .tint(Color.gettoAccent)
         .frame(minWidth: 380, idealWidth: 440, minHeight: 520, idealHeight: 720)
         .onReceive(NotificationCenter.default.publisher(for: .gettoShowInfo)) { note in
             guard let id = note.object as? UUID else { return }
@@ -247,11 +249,14 @@ private struct CompactSettingsPage: View {
                         Text(NSLocalizedString("common.back", value: "Kembali", comment: ""))
                             .font(gettoFont(11.5, weight: .semibold))
                     }
-                    .foregroundColor(.accentColor)
-                    .padding(.horizontal, 9)
+                    .foregroundColor(.primary)
+                    .padding(.horizontal, 8)
                     .frame(height: 26)
-                    .background(Capsule().fill(Color.accentColor.opacity(0.12)))
-                    .contentShape(Capsule())
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.gettoRaised))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Color.gettoHairline, lineWidth: 1))
+                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .noFocusRing()
@@ -263,7 +268,7 @@ private struct CompactSettingsPage: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .background(.ultraThinMaterial)
+            .background(Color.gettoSurface)
 
             SettingsView(vm: vm)
         }
@@ -277,6 +282,7 @@ private struct CompactTopBar: View {
     @Binding var appearance: String
     @Binding var showSettings: Bool
     @State private var showActions = false
+    @State private var hoveringMenu = false
 
     private var totalSpeed: Int64 {
         queue.items.filter { $0.status == .downloading }
@@ -284,15 +290,14 @@ private struct CompactTopBar: View {
     }
 
     var body: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: 10) {
             logo
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 1) {
                 Text("Getto")
-                    .font(gettoFont(17, weight: .bold, design: .rounded))
+                    .font(gettoFont(15, weight: .semibold))
                     .lineLimit(1)
-                Text("DOWNLOAD MANAGER")
-                    .font(gettoFont(8.5, weight: .semibold))
-                    .tracking(1.1)
+                Text(NSLocalizedString("app.tagline", value: "Pengelola unduhan", comment: ""))
+                    .font(gettoFont(11))
                     .foregroundColor(.secondary)
                     .lineLimit(1)
             }
@@ -300,56 +305,59 @@ private struct CompactTopBar: View {
             speedPill
             menu
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 16)
         .padding(.top, 28)
         .padding(.bottom, 8)
     }
 
-    /// Logo aplikasi tidak diubah: kotak biru bergradien dengan panah unduh.
+    /// Tanda aplikasi datar: satu glyph, satu warna, tanpa glow.
     private var logo: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.blue.gradient)
-                .frame(width: 34, height: 34)
-                .shadow(color: Color.blue.opacity(0.38), radius: 7, y: 3)
-            Image(systemName: "arrow.down.to.line")
-                .font(gettoFont(16, weight: .bold))
-                .foregroundColor(.white)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Getto")
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(Color.gettoRaised)
+            .frame(width: 28, height: 28)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.gettoHairline, lineWidth: 1)
+            )
+            .overlay(
+                Image(systemName: "arrow.down.to.line")
+                    .font(gettoFont(13, weight: .semibold))
+                    .foregroundColor(Color.gettoAccent)
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Getto")
     }
 
+    /// Lampu status: titik kecil yang sama maknanya di seluruh layar.
     private var speedPill: some View {
-        HStack(spacing: 5) {
-            Image(systemName: "waveform.path.ecg")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundColor(.accentColor)
-            Text(formatSpeed(totalSpeed))
-                .font(gettoFont(10.5, weight: .semibold, design: .rounded))
+        let live = totalSpeed > 0
+        return HStack(spacing: 5) {
+            Circle()
+                .fill(live ? Color.gettoAccent : Color.gettoMuted)
+                .frame(width: 5, height: 5)
+            Text(totalSpeed > 0 ? formatSpeed(totalSpeed) : "0 B/s")
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
                 .monospacedDigit()
+                .foregroundColor(live ? .primary : .secondary)
                 .lineLimit(1)
         }
-        .padding(.horizontal, 9)
-        .frame(height: 26)
-        .background(Capsule().fill(Color.primary.opacity(0.055)))
-        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.07), lineWidth: 1))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Kecepatan: \(formatSpeed(totalSpeed))")
+        .accessibilityLabel("Kecepatan: \(totalSpeed > 0 ? formatSpeed(totalSpeed) : "0 B/s")")
     }
 
     /// Popover biasa, bukan `Menu`: tombol `Menu` bawaan selalu menggambar
     /// focus ring sistem yang tidak bisa dimatikan lewat ButtonStyle.
     private var menu: some View {
         Button { showActions.toggle() } label: {
-            Image(systemName: "ellipsis.circle")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundColor(.primary.opacity(0.78))
-                .frame(width: 30, height: 28)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.primary.opacity(0.05)))
+            Image(systemName: "ellipsis")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(.secondary)
+                .frame(width: 28, height: 28)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(hoveringMenu ? Color.primary.opacity(0.06) : Color.clear))
                 .contentShape(Rectangle())
         }
+        .onHover { hoveringMenu = $0 }
         .buttonStyle(.plain)
         .noFocusRing()
         .popover(isPresented: $showActions, arrowEdge: .bottom) {
@@ -455,43 +463,46 @@ private struct CompactTopBar: View {
 // MARK: - Bilah tambah cepat
 
 private struct CompactQuickAdd: View {
+    @State private var hovering = false
+
     var body: some View {
         Button {
             // Sheet Tambah membaca clipboard sendiri; buka tanpa teks awal.
             NotificationCenter.default.post(name: .gettoOpenAddSheet, object: nil)
         } label: {
             HStack(spacing: 8) {
-                Image(systemName: "link")
+                Image(systemName: "plus")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(.secondary)
-                Text(NSLocalizedString("quick.paste", value: "Tempel link atau cari…", comment: ""))
-                    .font(gettoFont(12))
-                    .foregroundColor(.secondary)
+                    .foregroundColor(Color.gettoAccent)
+                Text(NSLocalizedString("quick.addTitle", value: "Tambah unduhan", comment: ""))
+                    .font(gettoFont(12, weight: .medium))
+                    .foregroundColor(.primary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                HStack(spacing: 4) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 10, weight: .bold))
-                    Text(NSLocalizedString("quick.add", value: "Tambah", comment: ""))
-                        .font(gettoFont(11.5, weight: .semibold))
-                }
-                .foregroundColor(.white)
-                .padding(.horizontal, 12)
-                .frame(height: 26)
-                .background(Capsule().fill(Color.accentColor.gradient))
+                Text("⌘V")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, 5)
+                    .frame(height: 18)
+                    .background(RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(Color.primary.opacity(0.05)))
+                    .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .strokeBorder(Color.gettoHairline, lineWidth: 1))
+                    .accessibilityHidden(true)
             }
-            .padding(.leading, 12)
-            .padding(.trailing, 5)
-            .frame(height: 38)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.primary.opacity(0.05)))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+            .padding(.horizontal, 12)
+            .frame(height: 36)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(hovering ? Color.gettoRaised : Color.gettoSurface))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.gettoHairline, lineWidth: 1))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .noFocusRing()
-        .padding(.horizontal, 12)
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
+        .padding(.horizontal, 16)
         .padding(.bottom, 8)
         .help(NSLocalizedString("menu.add", value: "Tambah Unduhan…", comment: ""))
         .accessibilityLabel(NSLocalizedString("menu.add", value: "Tambah Unduhan…", comment: ""))
@@ -513,37 +524,50 @@ private struct CompactStatsStrip: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(NSLocalizedString("stats.active", value: "Aktif", comment: ""))
-                    .font(gettoFont(9))
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                Text(active.isEmpty
-                     ? NSLocalizedString("stats.none", value: "Tidak ada", comment: "")
-                     : "\(active.count) \(NSLocalizedString("stats.files", value: "berkas", comment: ""))")
-                    .font(gettoFont(12, weight: .semibold, design: .rounded))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                Text(formatSpeed(totalSpeed))
-                    .font(gettoFont(10, weight: .medium, design: .rounded))
-                    .foregroundColor(.secondary)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(active.isEmpty ? Color.gettoMuted : Color.gettoAccent)
+                        .frame(width: 5, height: 5)
+                    Text(NSLocalizedString("stats.speed", value: "Kecepatan", comment: ""))
+                        .font(gettoFont(10, weight: .medium))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                Text(totalSpeed > 0 ? formatSpeed(totalSpeed) : "0 B/s")
+                    .font(.system(size: 17, weight: .medium, design: .monospaced))
                     .monospacedDigit()
                     .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Text(active.isEmpty
+                     ? NSLocalizedString("menubar.noActive", value: "Tidak ada unduhan aktif", comment: "")
+                     : "\(active.count) \(NSLocalizedString("menubar.active", value: "aktif", comment: ""))")
+                    .font(gettoFont(10))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
             }
-            .frame(width: 82, alignment: .leading)
+            .frame(width: 108, alignment: .leading)
 
-            // Grafik kecepatan adalah isi utama kartu ini: beri ruang tinggi
-            // penuh, bukan ikon kecil di ujung baris.
-            SpeedSparkline(samples: queue.speedHistory, color: .accentColor)
-                .frame(maxWidth: .infinity)
-                .frame(height: 52)
-                .opacity(active.isEmpty ? 0.35 : 1)
-                .accessibilityHidden(true)
+            // Satu momen yang digambar serius: kurva kecepatan di atas grid redup.
+            ZStack {
+                VStack(spacing: 0) {
+                    Rectangle().fill(Color.gettoHairline).frame(height: 1)
+                    Spacer(minLength: 0)
+                    Rectangle().fill(Color.gettoHairline).frame(height: 1)
+                    Spacer(minLength: 0)
+                    Rectangle().fill(Color.gettoHairline).frame(height: 1)
+                }
+                SpeedSparkline(samples: queue.speedHistory, color: .gettoAccent)
+                    .opacity(active.isEmpty ? 0.35 : 1)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 46)
+            .accessibilityHidden(true)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .glassCard(radius: 14, showStroke: false)
-        .padding(.horizontal, 12)
+        .glassCard(radius: 12)
+        .padding(.horizontal, 16)
         .padding(.bottom, 8)
     }
 }
@@ -574,7 +598,7 @@ private struct CompactFilterBar: View {
     var body: some View {
         let counts = gettoCounts(queue)
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
                 ForEach(entries) { entry in
                     FilterChipView(title: entry.title,
                                    count: counts[entry.sel] ?? 0,
@@ -584,9 +608,9 @@ private struct CompactFilterBar: View {
                     }
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 16)
         }
-        .padding(.bottom, 6)
+        .padding(.bottom, 8)
     }
 }
 
@@ -598,24 +622,30 @@ private struct FilterChipView: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 Text(title)
                 if count > 0 {
                     Text("\(count)")
-                        .opacity(0.75)
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
                         .monospacedDigit()
+                        .opacity(0.8)
                 }
             }
-            .font(gettoFont(11, weight: selected ? .semibold : .regular))
-            .foregroundColor(selected ? .white : .primary.opacity(0.8))
+            .font(gettoFont(12, weight: selected ? .medium : .regular))
+            .foregroundColor(selected ? .primary : .secondary)
             .lineLimit(1)
             .padding(.horizontal, 10)
-            .frame(height: 26)
-            // Polos: tanpa gradien. Terpilih = biru solid, lainnya abu netral.
-            .background(Capsule().fill(selected ? Color.accentColor : Color.primary.opacity(0.06)))
-            .overlay(Capsule().strokeBorder(selected ? Color.clear
-                                                    : Color.primary.opacity(0.08), lineWidth: 1))
-            .contentShape(Capsule())
+            .frame(height: 28)
+            // Terpilih = satu langkah permukaan + garis rambut, bukan isian biru.
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(selected ? Color.gettoRaised : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(selected ? Color.gettoHairline : Color.clear, lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
         .noFocusRing()
@@ -641,11 +671,14 @@ private struct CompactDetailPage: View {
                         Text(NSLocalizedString("common.back", value: "Kembali", comment: ""))
                             .font(gettoFont(11.5, weight: .semibold))
                     }
-                    .foregroundColor(.accentColor)
-                    .padding(.horizontal, 9)
+                    .foregroundColor(.primary)
+                    .padding(.horizontal, 8)
                     .frame(height: 26)
-                    .background(Capsule().fill(Color.accentColor.opacity(0.12)))
-                    .contentShape(Capsule())
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.gettoRaised))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Color.gettoHairline, lineWidth: 1))
+                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .noFocusRing()
@@ -659,7 +692,7 @@ private struct CompactDetailPage: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .background(.ultraThinMaterial)
+            .background(Color.gettoSurface)
 
             DetailPanel(item: item, queue: queue, compact: true)
         }
@@ -712,27 +745,27 @@ private struct CompactBottomBar: View {
                 showSettings = true
             }
         }
-        .padding(.horizontal, 6)
-        .padding(.top, 5)
-        .padding(.bottom, 7)
-        .background(.ultraThinMaterial)
+        .padding(.horizontal, 8)
+        .padding(.top, 4)
+        .padding(.bottom, 6)
+        .background(Color.gettoSurface)
         .overlay(alignment: .top) {
-            Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 1)
+            Rectangle().fill(Color.gettoHairline).frame(height: 1)
         }
     }
 
     private func tabButton(icon: String, title: String, active: Bool,
                            action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 3) {
+            VStack(spacing: 2) {
                 Image(systemName: icon)
-                    .font(.system(size: 15, weight: .medium))
+                    .font(.system(size: 15, weight: .regular))
                 Text(title)
-                    .font(gettoFont(9.5, weight: .medium))
+                    .font(gettoFont(11, weight: .medium))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
-            .foregroundColor(active ? .accentColor : .secondary)
+            .foregroundColor(active ? Color.gettoAccent : .secondary)
             .frame(maxWidth: .infinity)
             .frame(height: 40)
             .contentShape(Rectangle())
@@ -802,12 +835,9 @@ private struct CompactCategoriesPopover: View {
                 Spacer(minLength: 8)
                 if count > 0 {
                     Text("\(count)")
-                        .font(gettoFont(10, weight: .semibold))
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
                         .monospacedDigit()
                         .foregroundColor(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(Capsule().fill(Color.primary.opacity(0.08)))
                 }
             }
             .padding(.horizontal, 8)
@@ -815,7 +845,7 @@ private struct CompactCategoriesPopover: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(vm.selection == entry.sel ? Color.accentColor.opacity(0.14) : Color.clear)
+                    .fill(vm.selection == entry.sel ? Color.gettoRaised : Color.clear)
             )
             .contentShape(Rectangle())
         }
@@ -850,22 +880,24 @@ private struct CompactAnalyticsPopover: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 Text(formatSpeed(totalSpeed))
-                    .font(gettoFont(18, weight: .bold, design: .rounded))
+                    .font(.system(size: 17, weight: .medium, design: .monospaced))
                     .monospacedDigit()
                 Text("\(active.count) \(NSLocalizedString("menubar.active", value: "aktif", comment: ""))")
                     .font(.caption)
                     .foregroundColor(.secondary)
                 Spacer(minLength: 8)
                 if queue.slowMode {
-                    Text("🐢")
+                    Image(systemName: "tortoise")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(.secondary)
                         .accessibilityLabel(NSLocalizedString("slowmode", value: "Mode lambat", comment: ""))
                 }
             }
-            SpeedSparkline(samples: queue.speedHistory, color: .accentColor)
+            SpeedSparkline(samples: queue.speedHistory, color: .gettoAccent)
                 .frame(height: 36)
                 .accessibilityHidden(true)
             ProgressView(value: aggregateProgress)
-                .tint(.accentColor)
+                .tint(Color.gettoAccent)
                 .accessibilityLabel(NSLocalizedString("detail.progress", value: "Progres", comment: ""))
                 .accessibilityValue(String(format: "%.0f%%", aggregateProgress * 100))
 

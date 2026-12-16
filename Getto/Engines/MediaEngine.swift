@@ -280,14 +280,10 @@ final class MediaEngine {
                         let parts = String(line[markerRange.upperBound...])
                             .split(separator: "|", omittingEmptySubsequences: false)
                             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                        func number(_ raw: String?) -> Int64? {
-                            guard let raw, !raw.isEmpty, raw != "NA", raw != "None" else { return nil }
-                            return Int64(raw)
-                        }
-                        let downloaded = number(parts.first) ?? 0
-                        var total = parts.count > 1 ? number(parts[1]) : nil
-                        if total == nil || total == 0, parts.count > 2 { total = number(parts[2]) }
-                        let speed = parts.count > 3 ? (number(parts[3]) ?? 0) : 0
+                        let downloaded = Self.progressNumber(parts.first) ?? 0
+                        var total = parts.count > 1 ? Self.progressNumber(parts[1]) : nil
+                        if total == nil || total == 0, parts.count > 2 { total = Self.progressNumber(parts[2]) }
+                        let speed = parts.count > 3 ? (Self.progressNumber(parts[3]) ?? 0) : 0
                         if let total, total > 0 { state.mutate { $0.total = total } }
                         let snapshot = state.snapshot()
                         let grandTotal = snapshot.base + (total ?? snapshot.total)
@@ -396,6 +392,14 @@ final class MediaEngine {
         let after = String(line[ofRange.upperBound...])
         let token = firstToken(after)
         return byteCount(from: token) ?? 0
+    }
+
+    /// yt-dlp mengirim kecepatan dan estimasi ukuran sebagai pecahan byte.
+    static func progressNumber(_ raw: String?) -> Int64? {
+        guard let raw else { return nil }
+        if let bytes = Int64(raw) { return bytes >= 0 ? bytes : nil }
+        guard let value = Double(raw), value >= 0, value.isFinite else { return nil }
+        return Int64(exactly: value.rounded(.towardZero))
     }
 
     private static func parseSpeed(line: String) -> Int64 {

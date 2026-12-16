@@ -29,7 +29,6 @@ struct DownloadListView: View {
     @State private var pendingDelete: [DownloadItem] = []
     @FocusState private var searchFocused: Bool
     @State private var showFilter = false
-    @Environment(\.colorScheme) private var scheme
 
     // MARK: - Undo hapus dari daftar (bukan hapus file)
     @State private var undoSnapshot: [DownloadItem] = []
@@ -66,7 +65,7 @@ struct DownloadListView: View {
             bottomAreas(source: source)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: vm.selectionMode)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: vm.selectionMode)
         .onReceive(NotificationCenter.default.publisher(for: .gettoFocusSearch)) { _ in
             searchFocused = true
         }
@@ -167,12 +166,13 @@ struct DownloadListView: View {
             HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(vm.selectionMode ? vm.selectionSubtitle() : vm.title())
-                        .font(gettoFont(20, weight: .bold, design: .rounded))
+                        .font(gettoFont(20, weight: .semibold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                         .allowsTightening(true)
                     Text(listSubtitle(count: count))
-                        .font(.caption)
+                        .font(gettoFont(11))
+                        .monospacedDigit()
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
@@ -184,10 +184,10 @@ struct DownloadListView: View {
                 if vm.selectionMode {
                     selectionDoneButton
                         .padding(.horizontal, 4)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.gettoSurface))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(scheme == .dark ? 0.10 : 0.07), lineWidth: 1)
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(Color.gettoHairline, lineWidth: 1)
                         )
                 } else {
                     // Biarkan layout yang memutuskan: kontrol lengkap dipakai
@@ -217,11 +217,11 @@ struct DownloadListView: View {
             }
             selectModeButton
         }
-        .padding(3)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.gettoSurface))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.primary.opacity(scheme == .dark ? 0.10 : 0.07), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.gettoHairline, lineWidth: 1)
         )
     }
 
@@ -231,11 +231,11 @@ struct DownloadListView: View {
             filterButton
             overflowMenu
         }
-        .padding(3)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.gettoSurface))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.primary.opacity(scheme == .dark ? 0.10 : 0.07), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.gettoHairline, lineWidth: 1)
         )
     }
 
@@ -280,7 +280,7 @@ struct DownloadListView: View {
             TextField(NSLocalizedString("search.placeholder", value: "Cari atau tempel link…", comment: ""),
                       text: $vm.searchText)
                 .textFieldStyle(.plain)
-                .font(gettoFont(12.5))
+                .font(gettoFont(12))
                 .focused($searchFocused)
                 .onSubmit { searchFocused = false }
                 .accessibilityLabel(NSLocalizedString("search.placeholder", value: "Cari atau tempel link…", comment: ""))
@@ -304,15 +304,14 @@ struct DownloadListView: View {
         .padding(.horizontal, 10)
         .frame(height: 32)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.primary.opacity(scheme == .dark ? 0.10 : 0.055))
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.gettoSurface)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(
-                    searchFocused ? Color.accentColor.opacity(0.75)
-                                  : Color.primary.opacity(scheme == .dark ? 0.08 : 0.06),
-                    lineWidth: searchFocused ? 1.4 : 1
+                    searchFocused ? Color.gettoAccent.opacity(0.6) : Color.gettoHairline,
+                    lineWidth: 1
                 )
         )
         .contentShape(Rectangle())
@@ -394,7 +393,7 @@ struct DownloadListView: View {
 
     private func listContent(_ models: [DownloadRowModel]) -> some View {
         ScrollView {
-            LazyVStack(spacing: 10) {
+            LazyVStack(spacing: 8) {
                 ForEach(models) { model in
                     DownloadCard(
                         model: model,
@@ -530,7 +529,7 @@ struct DownloadListView: View {
         undoHistoryIDs = historyIDs
         undoToHistory = toHistory
         undoToken += 1
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { showUndoToast = true }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { showUndoToast = true }
 
         let q = queue
         DeleteUndoCoordinator.shared.register(undoManager: undoManager) {
@@ -599,15 +598,15 @@ struct DownloadListView: View {
                     FileTile(fileName: model.name, size: 24)
                     Text(model.name).lineLimit(1).truncationMode(.middle)
                     if model.isScheduled {
-                        Image(systemName: "calendar").foregroundColor(.purple)
+                        Image(systemName: "calendar").foregroundColor(.secondary)
                             .help(NSLocalizedString("badge.scheduled", value: "Dijadwalkan", comment: ""))
                     }
                     if model.isLimited {
-                        Image(systemName: "gauge.with.needle").foregroundColor(.orange)
+                        Image(systemName: "gauge.with.needle").foregroundColor(.secondary)
                             .help(NSLocalizedString("badge.limited", value: "Ada batas kecepatan", comment: ""))
                     }
                     if model.hasChecksum {
-                        Image(systemName: "checksum").foregroundColor(.green)
+                        Image(systemName: "checksum").foregroundColor(.secondary)
                             .help(NSLocalizedString("badge.checksum", value: "Ada checksum", comment: ""))
                     }
                 }
@@ -633,13 +632,13 @@ struct DownloadListView: View {
     private var filterButton: some View {
         Button { showFilter.toggle() } label: {
             Image(systemName: "line.3.horizontal.decrease.circle")
-                .font(gettoFont(13, weight: .medium))
-                .foregroundColor(vm.hasAdvancedFilters ? .white : .secondary)
-                .frame(width: 36, height: 30)
+                .font(gettoFont(12, weight: .medium))
+                .foregroundColor(vm.hasAdvancedFilters ? .primary : .secondary)
+                .frame(width: 28, height: 28)
                 .contentShape(Rectangle())
                 .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(vm.hasAdvancedFilters ? Color.blue : Color.clear)
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(vm.hasAdvancedFilters ? Color.gettoRaised : Color.clear)
                 )
         }
         .buttonStyle(.plain)
@@ -654,7 +653,7 @@ struct DownloadListView: View {
     private var activeFilterSummary: some View {
         HStack(spacing: 8) {
             Image(systemName: "line.3.horizontal.decrease.circle.fill")
-                .foregroundColor(.blue).font(.caption)
+                .foregroundColor(.secondary).font(.caption)
             Text(NSLocalizedString("filter.active", value: "Filter lanjutan aktif", comment: ""))
                 .font(.caption).foregroundColor(.secondary)
             Spacer()
@@ -663,9 +662,16 @@ struct DownloadListView: View {
             }
             .font(.caption).noFocusRing()
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.gettoRaised)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.gettoHairline, lineWidth: 1)
+        )
     }
 
     // MARK: - Mode pilih
@@ -673,9 +679,9 @@ struct DownloadListView: View {
     private var selectModeButton: some View {
         Button { vm.enterSelectionMode() } label: {
             Image(systemName: "checklist")
-                .font(gettoFont(13, weight: .medium))
+                .font(gettoFont(12, weight: .medium))
                 .foregroundColor(.secondary)
-                .frame(width: 36, height: 30)
+                .frame(width: 28, height: 28)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -688,10 +694,10 @@ struct DownloadListView: View {
     private var selectionDoneButton: some View {
         Button { vm.exitSelectionMode() } label: {
             Text(NSLocalizedString("select.done", value: "Selesai", comment: ""))
-                .font(gettoFont(12.5, weight: .semibold))
+                .font(gettoFont(12, weight: .medium))
                 .foregroundColor(.primary)
-                .padding(.horizontal, 10)
-                .frame(height: 30)
+                .padding(.horizontal, 8)
+                .frame(height: 28)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -711,9 +717,9 @@ struct DownloadListView: View {
                 Text(allOn
                      ? NSLocalizedString("select.none", value: "Batal Pilih", comment: "")
                      : NSLocalizedString("select.all", value: "Pilih Semua", comment: ""))
-                    .font(gettoFont(12, weight: .semibold))
+                    .font(gettoFont(12, weight: .medium))
                     .foregroundColor(.primary)
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 8)
                     .frame(height: 28)
                     .contentShape(Rectangle())
             }
@@ -721,7 +727,8 @@ struct DownloadListView: View {
             .noFocusRing()
 
             Text(checkedCountText(checked.count))
-                .font(.caption)
+                .font(gettoFont(11))
+                .monospacedDigit()
                 .foregroundColor(.secondary)
                 .lineLimit(1)
 
@@ -730,13 +737,14 @@ struct DownloadListView: View {
             Menu {
                 batchMenuContent(checked)
             } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(gettoFont(15, weight: .semibold))
-                    .foregroundColor(.primary)
+                Image(systemName: "ellipsis")
+                    .font(gettoFont(13, weight: .medium))
+                    .foregroundColor(.secondary)
                     .frame(width: 28, height: 28)
                     .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
+            .noFocusRing()
             .disabled(checked.isEmpty)
             .opacity(checked.isEmpty ? 0.4 : 1)
             .help(NSLocalizedString("batch.title", value: "Aksi Massal", comment: ""))
@@ -749,10 +757,9 @@ struct DownloadListView: View {
                 }
             } label: {
                 Image(systemName: "trash")
-                    .font(gettoFont(12.5, weight: .semibold))
-                    .foregroundColor(.white)
-                    .frame(width: 32, height: 28)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.red))
+                    .font(gettoFont(12.5, weight: .medium))
+                    .foregroundColor(Color.gettoNegative)
+                    .frame(width: 28, height: 28)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -761,11 +768,10 @@ struct DownloadListView: View {
             .opacity(checked.isEmpty ? 0.4 : 1)
             .help(NSLocalizedString("delete.action.files", value: "Hapus File", comment: ""))
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.25), lineWidth: 1))
-        .shadow(color: .black.opacity(0.16), radius: 12, y: 5)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.gettoSurface))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.gettoHairline, lineWidth: 1))
     }
 
     private func checkedCountText(_ count: Int) -> String {
@@ -837,13 +843,13 @@ struct DownloadListView: View {
         let active = vm.layout == layout
         return Button { vm.layout = layout } label: {
             Image(systemName: layout.icon)
-                .font(gettoFont(13, weight: .medium))
-                .foregroundColor(active ? .white : .secondary)
-                .frame(width: 36, height: 30)
+                .font(gettoFont(12, weight: .medium))
+                .foregroundColor(active ? .primary : .secondary)
+                .frame(width: 28, height: 28)
                 .contentShape(Rectangle())
                 .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(active ? Color.blue : Color.clear)
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(active ? Color.gettoRaised : Color.clear)
                 )
         }
         .buttonStyle(.plain)
@@ -872,21 +878,21 @@ struct DownloadListView: View {
 
     private var undoToast: some View {
         HStack(spacing: 10) {
-            Image(systemName: "arrow.uturn.backward.circle.fill")
-                .font(gettoFont(15))
-                .foregroundColor(.accentColor)
+            Image(systemName: "arrow.uturn.backward")
+                .font(gettoFont(12, weight: .medium))
+                .foregroundColor(Color.gettoAccent)
                 .accessibilityHidden(true)
             Text(NSLocalizedString("undo.message", value: "Unduhan dihapus dari daftar.", comment: ""))
-                .font(.caption)
+                .font(gettoFont(12))
                 .foregroundColor(.primary)
                 .lineLimit(1)
             Spacer(minLength: 6)
             Button { performUndo() } label: {
                 Text(NSLocalizedString("undo.action", value: "Urungkan", comment: ""))
-                    .font(gettoFont(12, weight: .semibold))
-                    .foregroundColor(.accentColor)
-                    .padding(.horizontal, 10)
-                    .frame(height: 28)
+                    .font(gettoFont(12, weight: .medium))
+                    .foregroundColor(Color.gettoAccent)
+                    .padding(.horizontal, 8)
+                    .frame(height: 26)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -894,12 +900,11 @@ struct DownloadListView: View {
             .frame(minWidth: 28)
             .accessibilityLabel(NSLocalizedString("undo.action", value: "Urungkan", comment: ""))
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .strokeBorder(Color.white.opacity(0.25), lineWidth: 1))
-        .shadow(color: .black.opacity(0.16), radius: 12, y: 5)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.gettoSurface))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(Color.gettoHairline, lineWidth: 1))
         .padding(.horizontal, 16)
         .padding(.bottom, 14)
         .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -941,20 +946,20 @@ struct DownloadListView: View {
         VStack(spacing: 12) {
             Spacer(minLength: 20)
             ZStack {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(Color.primary.opacity(scheme == .dark ? 0.06 : 0.045))
-                    .frame(width: 76, height: 76)
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
-                    .frame(width: 76, height: 76)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.gettoSurface)
+                    .frame(width: 64, height: 64)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.gettoHairline, lineWidth: 1)
+                    .frame(width: 64, height: 64)
                 Image(systemName: emptyStateIcon)
-                    .font(gettoFont(30, weight: .light))
+                    .font(gettoFont(24, weight: .regular))
                     .foregroundColor(.secondary)
             }
             .accessibilityHidden(true)
 
             Text(emptyStateMessage)
-                .font(.body)
+                .font(gettoFont(13))
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
@@ -966,15 +971,19 @@ struct DownloadListView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "plus")
-                            .font(gettoFont(11.5, weight: .bold))
+                            .font(gettoFont(10.5, weight: .semibold))
+                            .foregroundColor(Color.gettoAccent)
                         Text(NSLocalizedString("menu.add", value: "Tambah Unduhan…", comment: ""))
-                            .font(gettoFont(12, weight: .semibold))
+                            .font(gettoFont(12, weight: .medium))
+                            .foregroundColor(.primary)
                     }
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 14)
-                    .frame(height: 30)
-                    .background(Color.accentColor.gradient, in: Capsule())
-                    .contentShape(Capsule())
+                    .padding(.horizontal, 12)
+                    .frame(height: 32)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.gettoRaised))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Color.gettoHairline, lineWidth: 1))
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .noFocusRing()
@@ -1063,9 +1072,9 @@ struct SortMenuButton: View {
     var body: some View {
         Button { showMenu.toggle() } label: {
             Image(systemName: "arrow.up.arrow.down")
-                .font(gettoFont(13, weight: .medium))
+                .font(gettoFont(12, weight: .medium))
                 .foregroundColor(.secondary)
-                .frame(width: 36, height: 30)
+                .frame(width: 28, height: 28)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1135,22 +1144,24 @@ struct DownloadCard: View, Equatable {
         HStack(spacing: 12) {
             if selectionMode { checkmark }
             thumb
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(model.name)
-                    .font(gettoFont(13.5, weight: .semibold))
+                    .font(gettoFont(13, weight: .medium))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if model.status == .downloading {
                     HStack(spacing: 8) {
-                        CapsuleProgressBar(progress: model.progress)
+                        CapsuleProgressBar(progress: model.progress, height: 4)
                         Text("\(Int(model.progress * 100))%")
-                            .font(.caption.weight(.semibold))
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .monospacedDigit()
                             .foregroundColor(.secondary)
-                            .frame(width: 34, alignment: .trailing)
+                            .frame(width: 32, alignment: .trailing)
                     }
                 }
                 Text(model.subtitleLine)
-                    .font(.caption)
+                    .font(gettoFont(11))
+                    .monospacedDigit()
                     .foregroundColor(.secondary)
                     .lineLimit(model.status == .failed ? 2 : 1)
                 badgeRow
@@ -1159,11 +1170,7 @@ struct DownloadCard: View, Equatable {
             if !selectionMode { trailing }
         }
         .padding(12)
-        .glassCard(tint: highlighted ? .accentColor : nil, showStroke: highlighted)
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(highlighted ? Color.accentColor.opacity(0.9) : Color.clear, lineWidth: 1.5)
-        )
+        .glassCard(tint: highlighted ? Color.gettoAccent : nil, showStroke: highlighted)
         .optionalContextMenu(enabled: !selectionMode) {
             DownloadContextMenuItems(model: model, onRequestDelete: onRequestDelete)
         }
@@ -1176,26 +1183,26 @@ struct DownloadCard: View, Equatable {
     }
 
     private var badgeRow: some View {
-        let flags: [(String, String, Color)] = {
-            var out: [(String, String, Color)] = []
+        let flags: [(String, String)] = {
+            var out: [(String, String)] = []
             if model.isScheduled {
-                out.append(("calendar", NSLocalizedString("badge.scheduled", value: "Dijadwalkan", comment: ""), .purple))
+                out.append(("calendar", NSLocalizedString("badge.scheduled", value: "Dijadwalkan", comment: "")))
             }
             if model.isLimited {
-                out.append(("gauge.with.needle", NSLocalizedString("badge.limited", value: "Ada batas kecepatan", comment: ""), .orange))
+                out.append(("gauge.with.needle", NSLocalizedString("badge.limited", value: "Ada batas kecepatan", comment: "")))
             }
             if model.hasChecksum {
-                out.append(("checksum", NSLocalizedString("badge.checksum", value: "Ada checksum", comment: ""), .green))
+                out.append(("checksum", NSLocalizedString("badge.checksum", value: "Ada checksum", comment: "")))
             }
             return out
         }()
         return Group {
             if !flags.isEmpty {
                 HStack(spacing: 6) {
-                    ForEach(flags, id: \.1) { icon, label, color in
+                    ForEach(flags, id: \.1) { icon, label in
                         Image(systemName: icon)
-                            .font(.caption2)
-                            .foregroundColor(color)
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundColor(.secondary)
                             .help(label)
                             .accessibilityLabel(label)
                     }
@@ -1237,8 +1244,8 @@ struct DownloadCard: View, Equatable {
 
     private var checkmark: some View {
         Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-            .font(gettoFont(18, weight: .medium))
-            .foregroundColor(checked ? Color.accentColor : Color.secondary.opacity(0.7))
+            .font(gettoFont(16, weight: .regular))
+            .foregroundColor(checked ? Color.gettoAccent : Color.secondary)
     }
 
     @ViewBuilder
@@ -1252,13 +1259,13 @@ struct DownloadCard: View, Equatable {
                 Image(nsImage: image)
                     .resizable()
                     .scaledToFill()
-                    .frame(width: 46, height: 46)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .frame(width: 40, height: 40)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             } else {
                 FileTile(fileName: model.name)
             }
         } else {
-            FileTile(fileName: model.name, showPlayBadge: ["mp4", "mkv", "webm", "mov", "avi"].contains(model.ext))
+            FileTile(fileName: model.name)
         }
     }
 
@@ -1269,10 +1276,11 @@ struct DownloadCard: View, Equatable {
             case .downloading, .queued, .seeding:
                 Button { actions.pause(model.id) } label: {
                     Image(systemName: "pause.fill")
-                        .font(gettoFont(13, weight: .bold))
-                        .foregroundColor(.white)
-                        .frame(width: 30, height: 30)
-                        .background(Circle().fill(Color.white.opacity(0.28)))
+                        .font(gettoFont(11, weight: .semibold))
+                        .foregroundColor(.secondary)
+                        .frame(width: 26, height: 26)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color.gettoRaised))
                 }
                 .buttonStyle(.plain)
                 .noFocusRing()
@@ -1282,10 +1290,11 @@ struct DownloadCard: View, Equatable {
             case .paused, .failed:
                 Button { actions.resume(model.id) } label: {
                     Image(systemName: "play.fill")
-                        .font(gettoFont(13, weight: .bold))
-                        .foregroundColor(.white)
-                        .frame(width: 30, height: 30)
-                        .background(Circle().fill(Color.accentColor))
+                        .font(gettoFont(11, weight: .semibold))
+                        .foregroundColor(Color.gettoAccent)
+                        .frame(width: 26, height: 26)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color.gettoRaised))
                 }
                 .buttonStyle(.plain)
                 .noFocusRing()
@@ -1293,10 +1302,9 @@ struct DownloadCard: View, Equatable {
                 .accessibilityLabel(NSLocalizedString("menu.resume", value: "Resume", comment: ""))
                 .accessibilityHint(NSLocalizedString("a11y.resumeHint", value: "Lanjutkan unduhan ini", comment: ""))
             case .completed:
-                Image(systemName: "checkmark.circle.fill")
-                    .font(gettoFont(24))
-                    .foregroundColor(.blue)
-                    .shadow(color: .blue.opacity(0.4), radius: 4)
+                Image(systemName: "checkmark.circle")
+                    .font(gettoFont(16))
+                    .foregroundColor(.secondary)
             }
             CardMenuButton(model: model, onRequestDelete: onRequestDelete)
         }
@@ -1318,9 +1326,9 @@ struct CardMenuButton: View, Equatable {
     var body: some View {
         Button { showMenu.toggle() } label: {
             Image(systemName: "ellipsis")
-                .font(gettoFont(15, weight: .bold))
-                .foregroundColor(.primary.opacity(0.75))
-                .frame(width: 34, height: 34)
+                .font(gettoFont(13, weight: .medium))
+                .foregroundColor(.secondary)
+                .frame(width: 28, height: 28)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1477,40 +1485,42 @@ struct DownloadTile: View, Equatable {
             HStack {
                 if selectionMode {
                     Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                        .font(gettoFont(18, weight: .medium))
-                        .foregroundColor(checked ? Color.accentColor : Color.secondary.opacity(0.7))
+                        .font(gettoFont(16, weight: .regular))
+                        .foregroundColor(checked ? Color.gettoAccent : Color.secondary)
                 }
-                FileTile(fileName: model.name, size: 40)
+                FileTile(fileName: model.name, size: 36)
                 Spacer()
                 if !selectionMode {
                     if model.status == .completed {
-                        Image(systemName: "checkmark.circle.fill").foregroundColor(.blue).font(gettoFont(20))
+                        Image(systemName: "checkmark.circle").foregroundColor(.secondary).font(gettoFont(16))
                     } else if model.status == .failed {
-                        Image(systemName: "exclamationmark.circle.fill").foregroundColor(.red).font(gettoFont(20))
+                        Image(systemName: "exclamationmark.circle").foregroundColor(Color.gettoNegative).font(gettoFont(16))
                     } else {
                         CardMenuButton(model: model, onRequestDelete: onRequestDelete)
                     }
                 }
             }
             Text(model.name)
-                .font(gettoFont(12.5, weight: .semibold))
+                .font(gettoFont(12, weight: .medium))
                 .lineLimit(2)
                 .truncationMode(.middle)
             if model.status == .downloading {
-                CapsuleProgressBar(progress: model.progress, height: 5)
+                CapsuleProgressBar(progress: model.progress, height: 4)
                 Text("\(Int(model.progress * 100))% • \(formatSpeed(model.speed))")
-                    .font(.caption)
+                    .font(gettoFont(10))
+                    .monospacedDigit()
                     .foregroundColor(.secondary)
             } else {
                 Text(model.subtitleLine)
-                    .font(.caption)
+                    .font(gettoFont(11))
+                    .monospacedDigit()
                     .foregroundColor(.secondary)
                     .lineLimit(1)
             }
             badgeRow
         }
         .padding(12)
-        .glassCard(tint: highlighted ? .accentColor : nil, showStroke: highlighted)
+        .glassCard(tint: highlighted ? Color.gettoAccent : nil, showStroke: highlighted)
         .optionalContextMenu(enabled: !selectionMode) {
             DownloadContextMenuItems(model: model, onRequestDelete: onRequestDelete)
         }
@@ -1537,15 +1547,15 @@ struct DownloadTile: View, Equatable {
     private var badgeRow: some View {
         HStack(spacing: 6) {
             if model.isScheduled {
-                Image(systemName: "calendar").font(.caption2).foregroundColor(.purple)
+                Image(systemName: "calendar").font(.system(size: 9.5, weight: .medium)).foregroundColor(.secondary)
                     .accessibilityLabel(NSLocalizedString("badge.scheduled", value: "Dijadwalkan", comment: ""))
             }
             if model.isLimited {
-                Image(systemName: "gauge.with.needle").font(.caption2).foregroundColor(.orange)
+                Image(systemName: "gauge.with.needle").font(.system(size: 9.5, weight: .medium)).foregroundColor(.secondary)
                     .accessibilityLabel(NSLocalizedString("badge.limited", value: "Ada batas kecepatan", comment: ""))
             }
             if model.hasChecksum {
-                Image(systemName: "checksum").font(.caption2).foregroundColor(.green)
+                Image(systemName: "checksum").font(.system(size: 9.5, weight: .medium)).foregroundColor(.secondary)
                     .accessibilityLabel(NSLocalizedString("badge.checksum", value: "Ada checksum", comment: ""))
             }
         }

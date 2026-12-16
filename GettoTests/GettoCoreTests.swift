@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 import Foundation
 @testable import Getto
@@ -235,6 +236,33 @@ final class GettoCoreTests: XCTestCase {
     }
 
     // MARK: - Media
+
+    func testMediaProgressAcceptsFractionalSpeedAndEstimatedBytes() {
+        XCTAssertEqual(MediaEngine.progressNumber("2454321.789"), 2454321)
+        XCTAssertEqual(MediaEngine.progressNumber("1.5e6"), 1500000)
+        XCTAssertEqual(MediaEngine.progressNumber("9007199254740993"), 9007199254740993)
+        for value in ["NA", "None", "", "-1", "nan", "inf", "1e99"] {
+            XCTAssertNil(MediaEngine.progressNumber(value))
+        }
+    }
+
+    @MainActor
+    func testDockProgressPreservesIconAndShowsPartialFill() throws {
+        let view = DockProgressView(frame: NSRect(x: 0, y: 0, width: 128, height: 128))
+        view.fraction = 0.5
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 128,
+            pixelsHigh: 128, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+            isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap))
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = context
+        view.draw(view.bounds)
+        XCTAssertGreaterThan(try XCTUnwrap(bitmap.colorAt(x: 64, y: 64)).alphaComponent, 0.9)
+        let filled = try XCTUnwrap(bitmap.colorAt(x: 32, y: 111)?.usingColorSpace(.deviceGray))
+        let remaining = try XCTUnwrap(bitmap.colorAt(x: 96, y: 111)?.usingColorSpace(.deviceGray))
+        XCTAssertGreaterThan(filled.whiteComponent, remaining.whiteComponent + 0.4)
+    }
 
     func testMediaInfoDurationString() {
         XCTAssertEqual(MediaInfo(videoId: "1", title: "x", durationSeconds: 125).durationString, "2:05")

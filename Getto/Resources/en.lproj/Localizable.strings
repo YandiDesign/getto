@@ -407,3 +407,11 @@
 "settings.retriesNote" = "Download retry repeats one file; engine retry restarts aria2 after it fails completely.";
 "add.forceMedia" = "Treat as video/audio (try yt-dlp)";
 "menubar.folder" = "Open Downloads Folder";
+"app.tagline" = "Download manager";
+"stats.speed" = "Speed";
+"quick.addTitle" = "Add download";
+"tab.downloads" = "Downloads";
+"tab.categories" = "Categories";
+"tab.analytics" = "Stats";
+"tab.settings" = "Settings";
+"menu.info" = "File info";
